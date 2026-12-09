@@ -1,0 +1,7 @@
+packages:
+  - "Management"
+  - "Services"
+  - "Services/*"
+
+onlyBuiltDependencies:
+  - supabase

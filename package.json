@@ -1,0 +1,27 @@
+{
+  "name": "cems",
+  "private": true,
+  "version": "0.1.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n services,management \"pnpm --dir Services dev\" \"pnpm --dir Management dev\"",
+    "build": "pnpm --dir Services build && pnpm --dir Management build",
+    "typecheck": "pnpm --filter @cems/shared build && pnpm -r typecheck",
+    "db:start": "supabase start",
+    "db:stop": "supabase stop",
+    "db:reset": "supabase db reset",
+    "db:migration": "supabase migration new",
+    "db:push": "supabase db push --remote",
+    "db:types": "supabase gen types typescript --local > Services/shared/src/database.types.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "concurrently": "^9.1.2",
+    "dotenv-cli": "^8.0.0",
+    "supabase": "^3.5.0",
+    "typescript": "^5.8.3"
+  },
+  "packageManager": "pnpm@10.18.3"
+}
