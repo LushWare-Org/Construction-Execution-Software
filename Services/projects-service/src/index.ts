@@ -5,8 +5,8 @@ import { createServiceClient, INTERNAL_HEADERS, loadEnv, requireGateway } from "
 const env = loadEnv(
   z.object({
     PROJECTS_PORT: z.coerce.number().int().positive().default(4001),
-    // Internal service: only reachable from this machine / private network by default.
-    PROJECTS_HOST: z.string().default("127.0.0.1"),
+    // nginx (in Docker) must reach this service. Requests without nginx's internal token are rejected.
+    PROJECTS_HOST: z.string().default("0.0.0.0"),
     SUPABASE_URL: z.url(),
     SUPABASE_SERVICE_ROLE_KEY: z.string().min(1),
     INTERNAL_SERVICE_TOKEN: z.string().min(32, "use at least 32 random characters")

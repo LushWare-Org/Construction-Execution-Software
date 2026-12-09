@@ -1,0 +1,15 @@
+services:
+  nginx:
+    image: nginx:1.29-alpine
+    container_name: cems-nginx
+    ports:
+      - "8080:80"
+    volumes:
+      # Files in templates/ are filled with env values into /etc/nginx/conf.d/ at start-up.
+      - ./templates:/etc/nginx/templates:ro
+    environment:
+      # Only this value is passed in (read from the root .env).
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?Set INTERNAL_SERVICE_TOKEN in .env}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped

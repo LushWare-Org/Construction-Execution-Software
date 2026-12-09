@@ -7,9 +7,9 @@ export default defineConfig({
   envDir: "..",
   server: {
     port: 5173,
-    // In development, /api calls go to the API gateway (no CORS needed).
-    proxy: {
-      "/api": "http://localhost:4000"
-    }
+    strictPort: true,
+    // Listen on all interfaces so nginx (in Docker) can reach the dev server.
+    // Open the portal through nginx: http://localhost:8080
+    host: true,
   }
 });

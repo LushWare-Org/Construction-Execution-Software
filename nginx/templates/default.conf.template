@@ -1,0 +1,100 @@
+# CEMS API gateway + entry point (nginx).
+#
+#   Browser -> nginx :8080
+#     /api/<service>/*  -> auth check (auth-service /verify) -> <service>
+#     /*                -> Management portal (Vite dev server)
+#
+# ${INTERNAL_SERVICE_TOKEN} is filled in from the root .env when the container starts.
+
+map $http_upgrade $connection_upgrade {
+  default upgrade;
+  ''      close;
+}
+
+# 20 requests/second per client IP on /api, short bursts allowed.
+limit_req_zone $binary_remote_addr zone=api_limit:10m rate=20r/s;
+
+# ---------- Upstreams (one per service) ----------
+upstream auth_service     { server host.docker.internal:4000; }
+upstream projects_service { server host.docker.internal:4001; }
+upstream portal           { server host.docker.internal:5173; }
+
+server {
+  listen 80;
+  server_name localhost;
+
+  client_max_body_size 20m;
+  gzip on;
+  gzip_types application/json text/css application/javascript;
+
+  proxy_http_version 1.1;
+  # Note: proxy_set_header is NOT inherited by a location that sets any of its own,
+  # so every location below lists all the headers it needs.
+  proxy_connect_timeout 5s;
+  proxy_read_timeout 30s;
+
+  # ---------- Auth check (internal, called by auth_request) ----------
+  location = /_auth {
+    internal;
+    proxy_pass http://auth_service/verify;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header Host              $host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Request-Id      $request_id;
+  }
+
+  error_page 401 = @unauthorized;
+  location @unauthorized {
+    default_type application/json;
+    return 401 '{"error":"Invalid or missing token"}';
+  }
+
+  location = /health {
+    default_type application/json;
+    return 200 '{"status":"ok","service":"nginx"}';
+  }
+
+  # ---------- Services ----------
+  # Copy this block for each new service: change the path and the upstream.
+  location /api/projects {
+    limit_req zone=api_limit burst=40 nodelay;
+
+    auth_request     /_auth;
+    auth_request_set $user_id   $upstream_http_x_user_id;
+    auth_request_set $user_role $upstream_http_x_user_role;
+
+    proxy_set_header Host              $host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Request-Id      $request_id;
+    # These replace anything the client sent with the same names.
+    proxy_set_header X-Internal-Token "${INTERNAL_SERVICE_TOKEN}";
+    proxy_set_header X-User-Id        $user_id;
+    proxy_set_header X-User-Role      $user_role;
+
+    rewrite ^/api(/.*)$ $1 break;   # /api/projects/123 -> /projects/123
+    proxy_pass http://projects_service;
+  }
+
+  location /api/ {
+    default_type application/json;
+    return 404 '{"error":"Not found"}';
+  }
+
+  # ---------- Management portal ----------
+  location / {
+    proxy_pass http://portal;
+    proxy_set_header Host              $host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Request-Id      $request_id;
+    proxy_set_header Upgrade    $http_upgrade;     # Vite hot reload
+    proxy_set_header Connection $connection_upgrade;
+  }
+}
