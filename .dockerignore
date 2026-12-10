@@ -1,0 +1,13 @@
+# Keep the Docker build context small and free of secrets.
+**/node_modules
+**/dist
+Services/shared/src/generated
+.git
+.github
+.env
+.env.*
+!.env.example
+supabase
+docs
+coverage
+**/*.log

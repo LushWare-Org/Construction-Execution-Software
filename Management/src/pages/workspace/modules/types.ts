@@ -1,0 +1,37 @@
+import type { Project } from "../../../lib/api";
+
+export type ModuleName =
+  | "Dashboard" | "Projects" | "WBS & Work Packages" | "Planning & Schedule" | "Work Orders"
+  | "Materials & Procurement" | "Workforce" | "Equipment" | "Cost Control"
+  | "Quality & Inspections" | "Site Coordination" | "Progress & Performance" | "Reports"
+  | "Settings" | "Help & Support";
+
+export type OrderStatus = "Ready" | "In progress" | "Blocked" | "Complete";
+
+export interface WorkOrder {
+  id?: string;
+  code: string;
+  activity: string;
+  location: string;
+  crew: string;
+  planned: string;
+  actual: string;
+  status: OrderStatus;
+  updatedAt?: string;
+}
+
+export interface ModulePageProps {
+  projectLabel: string;
+  selectedProjectId: string;
+  projects: Project[];
+  orders: WorkOrder[];
+  search: string;
+  onSearch: (value: string) => void;
+  statusFilter: string;
+  onStatusFilter: (value: string) => void;
+  onStatus: (code: string, status: OrderStatus) => void;
+  onCreateProject: () => void;
+  onCreateOrder: () => void;
+  settingsTab?: string;
+  userEmail?: string;
+}

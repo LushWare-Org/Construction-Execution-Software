@@ -4,3 +4,5 @@ dist/
 .env.*
 !.env.example
 coverage/
+# Prisma client, created by `prisma generate`
+Services/shared/src/generated/

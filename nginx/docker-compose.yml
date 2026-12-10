@@ -1,15 +1,45 @@
 services:
+  auth-service:
+    build:
+      context: ..
+      dockerfile: Services/auth-service/Dockerfile
+    environment:
+      AUTH_PORT: 4000
+      AUTH_HOST: 0.0.0.0
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?Set AUTH_JWT_SECRET in .env}
+      ACCESS_TOKEN_TTL_SECONDS: ${ACCESS_TOKEN_TTL_SECONDS:-900}
+      REFRESH_TOKEN_TTL_DAYS: ${REFRESH_TOKEN_TTL_DAYS:-30}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+    expose:
+      - "4000"
+    restart: unless-stopped
+
+  projects-service:
+    build:
+      context: ..
+      dockerfile: Services/projects-service/Dockerfile
+    environment:
+      PROJECTS_PORT: 4001
+      PROJECTS_HOST: 0.0.0.0
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?Set INTERNAL_SERVICE_TOKEN in .env}
+    expose:
+      - "4001"
+    restart: unless-stopped
+
   nginx:
-    image: nginx:1.29-alpine
+    build:
+      context: ..
+      dockerfile: nginx/Dockerfile
     container_name: cems-nginx
     ports:
       - "8080:80"
-    volumes:
-      # Files in templates/ are filled with env values into /etc/nginx/conf.d/ at start-up.
-      - ./templates:/etc/nginx/templates:ro
     environment:
-      # Only this value is passed in (read from the root .env).
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?Set INTERNAL_SERVICE_TOKEN in .env}
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      AUTH_UPSTREAM: auth-service:4000
+      PROJECTS_UPSTREAM: projects-service:4001
+    depends_on:
+      - auth-service
+      - projects-service
     restart: unless-stopped

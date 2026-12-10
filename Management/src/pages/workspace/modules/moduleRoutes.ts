@@ -1,0 +1,27 @@
+import type { ModuleName } from "./types";
+
+export const moduleRoutes: Record<ModuleName, string> = {
+  Dashboard: "/",
+  Projects: "/projects",
+  "WBS & Work Packages": "/wbs-work-packages",
+  "Planning & Schedule": "/planning-schedule",
+  "Work Orders": "/work-orders",
+  "Materials & Procurement": "/materials-procurement",
+  Workforce: "/workforce",
+  Equipment: "/equipment",
+  "Cost Control": "/cost-control",
+  "Quality & Inspections": "/quality-inspections",
+  "Site Coordination": "/site-coordination",
+  "Progress & Performance": "/progress-performance",
+  Reports: "/reports",
+  Settings: "/settings",
+  "Help & Support": "/help-support"
+};
+
+const moduleByRoute = new Map(
+  (Object.entries(moduleRoutes) as [ModuleName, string][]).map(([module, route]) => [route, module])
+);
+
+export function moduleFromPath(pathname: string): ModuleName {
+  return moduleByRoute.get(pathname.replace(/\/+$/, "") || "/") ?? "Dashboard";
+}

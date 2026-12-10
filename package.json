@@ -6,16 +6,19 @@
     "node": ">=20"
   },
   "scripts": {
-    "dev": "concurrently -k -n services,management \"pnpm --dir Services dev\" \"pnpm --dir Management dev\"",
+    "dev": "dotenv -e .env -- concurrently -k -n gateway,services,management \"node scripts/dev-gateway.mjs\" \"pnpm --dir Services dev\" \"pnpm --dir Management dev\"",
     "build": "pnpm --dir Services build && pnpm --dir Management build",
+    "test": "pnpm --dir Management test",
     "typecheck": "pnpm --filter @cems/shared build && pnpm -r typecheck",
     "db:start": "supabase start",
     "db:stop": "supabase stop",
     "db:reset": "supabase db reset",
     "db:migration": "supabase migration new",
-    "db:push": "supabase db push --remote",
-    "db:types": "supabase gen types typescript --local > Services/shared/src/database.types.ts",
-    "nginx:start": "docker-compose --env-file .env -f nginx/docker-compose.yml up -d --force-recreate",
+    "db:push": "supabase db push --linked",
+    "db:generate": "pnpm --filter @cems/shared generate",
+    "user:create": "dotenv -e .env -- pnpm --filter @cems/auth-service exec tsx src/create-user.ts",
+    "projects:seed": "dotenv -e .env -- pnpm --filter @cems/projects-service seed:projects",
+    "nginx:start": "docker-compose --env-file .env -f nginx/docker-compose.yml up -d --build",
     "nginx:stop": "docker-compose --env-file .env -f nginx/docker-compose.yml down",
     "nginx:reload": "docker-compose --env-file .env -f nginx/docker-compose.yml restart",
     "nginx:logs": "docker-compose --env-file .env -f nginx/docker-compose.yml logs -f",
@@ -25,7 +28,7 @@
     "@types/node": "^22.13.10",
     "concurrently": "^9.1.2",
     "dotenv-cli": "^8.0.0",
-    "supabase": "^3.5.0",
+    "supabase": "2.122.1",
     "typescript": "^5.8.3"
   },
   "packageManager": "pnpm@10.18.3"

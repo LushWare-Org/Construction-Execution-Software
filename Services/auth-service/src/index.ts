@@ -1,46 +1,142 @@
-import Fastify from "fastify";
+import { randomUUID } from "node:crypto";
+import Fastify, { LogController, type FastifyReply, type FastifyRequest } from "fastify";
+import cookie from "@fastify/cookie";
 import { z } from "zod";
-import { createAnonClient, INTERNAL_HEADERS, loadEnv } from "@cems/shared";
+import { createDb, INTERNAL_HEADERS, loadEnv } from "@cems/shared";
+import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, hashPassword, needsRehash, verifyPassword } from "./passwords.js";
+import { createTokenService, hashToken, newRefreshToken } from "./tokens.js";
 
-/**
- * Auth service for nginx `auth_request`.
- * nginx calls GET /verify with the client's Authorization header before
- * forwarding any /api request. 204 = allowed (user id/role returned as
- * headers), 401 = rejected.
- */
 const env = loadEnv(
   z.object({
     AUTH_PORT: z.coerce.number().int().positive().default(4000),
     AUTH_HOST: z.string().default("0.0.0.0"),
-    SUPABASE_URL: z.url(),
-    SUPABASE_ANON_KEY: z.string().min(1)
+    DATABASE_URL: z.string().min(1),
+    AUTH_JWT_SECRET: z.string().min(32, "use at least 32 random characters"),
+    ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
+    REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(30),
+    // Local development uses HTTP; production must explicitly opt into secure cookies.
+    COOKIE_SECURE: z.enum(["true", "false"]).default("false")
   })
 );
 
-const app = Fastify({ logger: true, requestIdHeader: INTERNAL_HEADERS.requestId });
-const supabase = createAnonClient(env.SUPABASE_URL, env.SUPABASE_ANON_KEY);
+const ACCESS_COOKIE = "cems_access";
+const REFRESH_COOKIE = "cems_refresh";
+const REFRESH_COOKIE_PATH = "/api/auth";
+const MAX_FAILED_LOGINS = 5;
+const LOCKOUT_MINUTES = 15;
+const ROTATION_GRACE_MS = 30_000;
+
+const cookieSecure = env.COOKIE_SECURE === "true";
+const refreshTtlMs = env.REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000;
+
+const app = Fastify({
+  logger: { base: {} },
+  logController: new LogController({ disableRequestLogging: true }),
+  trustProxy: true,
+  requestIdHeader: INTERNAL_HEADERS.requestId
+});
+await app.register(cookie);
+
+app.setErrorHandler((error, request, reply) => {
+  app.log.error({ err: error, requestId: request.id, method: request.method, url: request.url }, "Auth request failed");
+  reply.code(503).send({ error: "Authentication service is temporarily unavailable" });
+});
+
+app.addHook("onResponse", (request, reply, done) => {
+  const isExpectedAnonymousSessionCheck = request.method === "GET" && request.url === "/session" && reply.statusCode === 401;
+  if (reply.statusCode >= 400 && !isExpectedAnonymousSessionCheck) {
+    app.log.warn({ requestId: request.id, method: request.method, url: request.url, statusCode: reply.statusCode }, "Auth request returned an error");
+  }
+  done();
+});
+
+const db = createDb(env.DATABASE_URL);
+const tokens = createTokenService(env.AUTH_JWT_SECRET, env.ACCESS_TOKEN_TTL_SECONDS);
+
+const loginSchema = z.object({
+  email: z.string().trim().toLowerCase().max(320).pipe(z.email()),
+  password: z.string().min(1).max(MAX_PASSWORD_LENGTH)
+});
+const changePasswordSchema = z.object({
+  current_password: z.string().min(1).max(MAX_PASSWORD_LENGTH),
+  new_password: z
+    .string()
+    .min(MIN_PASSWORD_LENGTH, `Use at least ${MIN_PASSWORD_LENGTH} characters`)
+    .max(MAX_PASSWORD_LENGTH)
+});
+
+interface UserRow {
+  id: string;
+  email: string;
+  full_name: string;
+  role: string;
+}
+
+function publicUser(user: UserRow) {
+  return { id: user.id, email: user.email, full_name: user.full_name, role: user.role };
+}
+
+async function authServiceIsHealthy() {
+  try {
+    return (await fetch(`http://127.0.0.1:${env.AUTH_PORT}/health`)).ok;
+  } catch {
+    return false;
+  }
+}
+
+const cookieBase = { httpOnly: true, secure: cookieSecure, sameSite: "strict" } as const;
+
+function setSessionCookies(reply: FastifyReply, accessToken: string, refreshToken: string) {
+  reply.setCookie(ACCESS_COOKIE, accessToken, { ...cookieBase, path: "/", maxAge: env.ACCESS_TOKEN_TTL_SECONDS });
+  reply.setCookie(REFRESH_COOKIE, refreshToken, { ...cookieBase, path: REFRESH_COOKIE_PATH, maxAge: Math.floor(refreshTtlMs / 1000) });
+}
+
+function clearSessionCookies(reply: FastifyReply) {
+  reply.clearCookie(ACCESS_COOKIE, { ...cookieBase, path: "/" });
+  reply.clearCookie(REFRESH_COOKIE, { ...cookieBase, path: REFRESH_COOKIE_PATH });
+}
+
+/** Access token from the cookie, or from an Authorization header (scripts, mobile apps). */
+function accessClaims(request: FastifyRequest) {
+  const header = request.headers.authorization;
+  const bearer = header?.startsWith("Bearer ") ? header.slice("Bearer ".length).trim() : "";
+  const token = request.cookies[ACCESS_COOKIE] || bearer;
+  return token ? tokens.verifyAccessToken(token) : Promise.resolve(null);
+}
+
+async function currentUser(request: FastifyRequest) {
+  const claims = await accessClaims(request);
+  if (!claims) return null;
+  const user = await db.user.findUnique({ where: { id: claims.sub } });
+  return user?.is_active ? user : null;
+}
+
+/** Stores a new refresh token (a new family unless one is given) and sets both cookies. */
+async function startSession(request: FastifyRequest, reply: FastifyReply, user: UserRow, familyId: string = randomUUID()) {
+  const refreshToken = newRefreshToken();
+  const created = await db.refreshToken.create({
+    data: {
+      user_id: user.id,
+      family_id: familyId,
+      token_hash: hashToken(refreshToken),
+      expires_at: new Date(Date.now() + refreshTtlMs),
+      user_agent: request.headers["user-agent"]?.slice(0, 300) ?? null,
+      ip_address: request.ip
+    },
+    select: { id: true }
+  });
+  const accessToken = await tokens.signAccessToken({ sub: user.id, role: user.role, email: user.email });
+  setSessionCookies(reply, accessToken, refreshToken);
+  return created.id;
+}
 
 app.get("/health", async () => ({ status: "ok", service: "auth-service" }));
 
+// Called by nginx before every /api/<service> request. Only checks the token signature and
+// expiry (no database call); deactivated users lose access when their access token expires.
 app.get("/verify", async (request, reply) => {
-  const header = request.headers.authorization;
-  const token = header?.startsWith("Bearer ") ? header.slice("Bearer ".length).trim() : "";
-  if (!token) return reply.code(401).send();
-
-  let claims: { sub?: string; role?: string } | undefined;
-  try {
-    const { data, error } = await supabase.auth.getClaims(token);
-    claims = error ? undefined : data?.claims;
-  } catch (err) {
-    // Malformed tokens can throw while decoding; treat them as invalid.
-    request.log.debug({ err }, "Token verification failed");
-  }
-
-  // Only signed-in users. The anon key is also a valid JWT, so check role + sub.
-  if (!claims?.sub || claims.role !== "authenticated") {
-    return reply.code(401).send();
-  }
-
+  const claims = await accessClaims(request);
+  if (!claims) return reply.code(401).send();
   return reply
     .header(INTERNAL_HEADERS.userId, claims.sub)
     .header(INTERNAL_HEADERS.userRole, claims.role)
@@ -48,9 +144,162 @@ app.get("/verify", async (request, reply) => {
     .send();
 });
 
+app.post("/login", async (request, reply) => {
+  const parsed = loginSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "Enter a valid email and password" });
+  const { email, password } = parsed.data;
+
+  const user = await db.user.findUnique({ where: { email } });
+  if (user?.locked_until && user.locked_until > new Date()) {
+    return reply.code(429).send({ error: "Too many failed attempts. Try again in a few minutes." });
+  }
+
+  // Always runs bcrypt, so an unknown email takes as long as a wrong password.
+  const passwordOk = await verifyPassword(password, user?.password_hash);
+  if (!user || !passwordOk || !user.is_active) {
+    if (user) {
+      const failures = user.failed_login_count + 1;
+      const lock = failures >= MAX_FAILED_LOGINS;
+      await db.user.update({
+        where: { id: user.id },
+        data: {
+          failed_login_count: lock ? 0 : failures,
+          locked_until: lock ? new Date(Date.now() + LOCKOUT_MINUTES * 60_000) : user.locked_until
+        }
+      });
+      if (lock) request.log.warn({ userId: user.id }, "Account locked after repeated failed logins");
+    }
+    return reply.code(401).send({ error: "Invalid email or password" });
+  }
+
+  await db.user.update({
+    where: { id: user.id },
+    data: {
+      failed_login_count: 0,
+      locked_until: null,
+      last_login_at: new Date(),
+      // Hashes copied from Supabase Auth use a lower bcrypt cost; upgrade them now.
+      ...(user.password_hash && needsRehash(user.password_hash) ? { password_hash: await hashPassword(password) } : {})
+    }
+  });
+
+  await startSession(request, reply, user);
+  return { user: publicUser(user) };
+});
+
+app.get("/session", async (request, reply) => {
+  const user = await currentUser(request);
+  if (!user) return reply.code(401).send({ error: "Not signed in" });
+  return publicUser(user);
+});
+
+app.post("/refresh", async (request, reply) => {
+  const presented = request.cookies[REFRESH_COOKIE];
+  if (!presented) return reply.code(401).send({ error: "Not signed in" });
+
+  const stored = await db.refreshToken.findUnique({
+    where: { token_hash: hashToken(presented) },
+    include: { user: true }
+  });
+  if (!stored) {
+    clearSessionCookies(reply);
+    return reply.code(401).send({ error: "Not signed in" });
+  }
+
+  if (stored.revoked_at) {
+    if (stored.replaced_by && Date.now() - stored.revoked_at.getTime() < ROTATION_GRACE_MS) {
+      // Another tab refreshed a moment ago and the browser already has the new cookies.
+      return reply.code(409).send({ error: "Session was just refreshed, retry" });
+    }
+    // A rotated-out token came back: assume it was stolen and end that whole session.
+    await db.refreshToken.updateMany({
+      where: { family_id: stored.family_id, revoked_at: null },
+      data: { revoked_at: new Date() }
+    });
+    request.log.warn({ userId: stored.user_id, familyId: stored.family_id }, "Refresh token reuse detected");
+    clearSessionCookies(reply);
+    return reply.code(401).send({ error: "Session expired, sign in again" });
+  }
+
+  if (stored.expires_at <= new Date() || !stored.user.is_active || stored.user.password_changed_at > stored.created_at) {
+    await db.refreshToken.update({ where: { id: stored.id }, data: { revoked_at: new Date() } });
+    clearSessionCookies(reply);
+    return reply.code(401).send({ error: "Session expired, sign in again" });
+  }
+
+  // Claim the token. If a parallel request claimed it first, that request rotates it.
+  const claimed = await db.refreshToken.updateMany({
+    where: { id: stored.id, revoked_at: null },
+    data: { revoked_at: new Date() }
+  });
+  if (claimed.count === 0) return reply.code(409).send({ error: "Session was just refreshed, retry" });
+
+  const nextId = await startSession(request, reply, stored.user, stored.family_id);
+  await db.refreshToken.update({ where: { id: stored.id }, data: { replaced_by: nextId } });
+  return { user: publicUser(stored.user) };
+});
+
+app.post("/logout", async (request, reply) => {
+  const presented = request.cookies[REFRESH_COOKIE];
+  if (presented) {
+    const stored = await db.refreshToken.findUnique({ where: { token_hash: hashToken(presented) } });
+    if (stored) {
+      await db.refreshToken.updateMany({
+        where: { family_id: stored.family_id, revoked_at: null },
+        data: { revoked_at: new Date() }
+      });
+    }
+  }
+  clearSessionCookies(reply);
+  return reply.code(204).send();
+});
+
+app.post("/change-password", async (request, reply) => {
+  const user = await currentUser(request);
+  if (!user) return reply.code(401).send({ error: "Not signed in" });
+
+  const parsed = changePasswordSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "Invalid password" });
+  if (!(await verifyPassword(parsed.data.current_password, user.password_hash))) {
+    return reply.code(400).send({ error: "Current password is incorrect" });
+  }
+
+  const newHash = await hashPassword(parsed.data.new_password);
+  await db.$transaction([
+    db.user.update({ where: { id: user.id }, data: { password_hash: newHash, password_changed_at: new Date() } }),
+    db.refreshToken.updateMany({ where: { user_id: user.id, revoked_at: null }, data: { revoked_at: new Date() } })
+  ]);
+
+  await startSession(request, reply, user);
+  return { user: publicUser(user) };
+});
+
+// Delete refresh tokens that expired more than a day ago.
+const cleanup = setInterval(() => {
+  db.refreshToken
+    .deleteMany({ where: { expires_at: { lt: new Date(Date.now() - 24 * 60 * 60 * 1000) } } })
+    .catch((err: unknown) => app.log.error({ err }, "Refresh token cleanup failed"));
+}, 60 * 60 * 1000);
+cleanup.unref();
+
+app.addHook("onClose", async () => {
+  clearInterval(cleanup);
+  await db.$disconnect();
+});
+
 try {
-  await app.listen({ port: env.AUTH_PORT, host: env.AUTH_HOST });
+  await app.ready();
+  await new Promise<void>((resolve, reject) => {
+    app.server.once("error", reject);
+    app.server.listen({ port: env.AUTH_PORT, host: env.AUTH_HOST }, resolve);
+  });
+  console.log("auth-service started");
 } catch (error) {
-  app.log.error(error);
+  if (error instanceof Error && "code" in error && error.code === "EADDRINUSE") {
+    if (await authServiceIsHealthy()) process.exit(0);
+    console.error(`auth-service already running on port ${env.AUTH_PORT}`);
+  } else {
+    console.error("auth-service failed to start");
+  }
   process.exit(1);
 }
