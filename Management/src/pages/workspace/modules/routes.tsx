@@ -1,7 +1,9 @@
 import type { ReactNode } from "react";
 import type { ModulePageProps } from "./types";
 import { Projects } from "../Projects";
+import { CompanyProjectSetup } from "../CompanyProjectSetup";
 import { WorkOrders } from "../WorkOrders";
+import { DailyLogs } from "../DailyLogs";
 import { WbsWorkPackages } from "../WbsWorkPackages";
 import { PlanningSchedule } from "../PlanningSchedule";
 import { MaterialsProcurement } from "../MaterialsProcurement";
@@ -20,9 +22,11 @@ export function WorkspaceRoute({ module, ...props }: ModulePageProps & { module:
   let page: ReactNode;
   switch (module) {
     case "Projects": page = <Projects {...props} />; break;
+    case "Company & Project Setup": page = <CompanyProjectSetup {...props} />; break;
     case "WBS & Work Packages": page = <WbsWorkPackages {...props} />; break;
     case "Planning & Schedule": page = <PlanningSchedule {...props} />; break;
     case "Work Orders": page = <WorkOrders {...props} />; break;
+    case "Daily Logs": page = <DailyLogs {...props} />; break;
     case "Materials & Procurement": page = <MaterialsProcurement {...props} />; break;
     case "Workforce": page = <Workforce {...props} />; break;
     case "Equipment": page = <Equipment {...props} />; break;

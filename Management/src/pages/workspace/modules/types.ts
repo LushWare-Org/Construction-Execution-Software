@@ -2,7 +2,7 @@ import type { Project } from "../../../lib/api";
 import type { AuthUser } from "../../../lib/auth";
 
 export type ModuleName =
-  | "Dashboard" | "Projects" | "WBS & Work Packages" | "Planning & Schedule" | "Work Orders"
+  | "Dashboard" | "Projects" | "Company & Project Setup" | "WBS & Work Packages" | "Planning & Schedule" | "Work Orders" | "Daily Logs"
   | "Materials & Procurement" | "Workforce" | "Equipment" | "Cost Control"
   | "Quality & Inspections" | "Site Coordination" | "Progress & Performance" | "Reports"
   | "Settings" | "Help & Support";
@@ -31,6 +31,8 @@ export interface ModulePageProps {
   statusFilter: string;
   onStatusFilter: (value: string) => void;
   onStatus: (code: string, status: OrderStatus) => void;
+  onQuantity: (code: string, quantity: number) => void;
+  onCommand: (code: string, command: "release" | "start" | "hold" | "complete" | "close" | "reopen") => void;
   onCreateProject: () => void;
   onCreateOrder: () => void;
   settingsTab?: string;

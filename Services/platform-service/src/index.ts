@@ -1,8 +1,28 @@
 import { z } from "zod";
-import { createService } from "@cems/shared";
+import { v2 as cloudinary } from "cloudinary";
+import nodemailer from "nodemailer";
+import { createService, Prisma } from "@cems/shared";
 
 const service = createService("platform", 4006);
 const { app, db, companyContext } = service;
+
+const cloudinaryConfigured = Boolean(process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET);
+if (cloudinaryConfigured) {
+  cloudinary.config({
+    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+    api_key: process.env.CLOUDINARY_API_KEY,
+    api_secret: process.env.CLOUDINARY_API_SECRET,
+    secure: true
+  });
+}
+
+const smtpConfigured = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
+const mailTransport = smtpConfigured ? nodemailer.createTransport({
+  host: process.env.SMTP_HOST,
+  port: Number(process.env.SMTP_PORT ?? 587),
+  secure: process.env.SMTP_SECURE === "true",
+  auth: { user: process.env.SMTP_USER!, pass: process.env.SMTP_PASS! }
+}) : null;
 
 const companySettingsSelect = {
   singleton: true,
@@ -126,6 +146,117 @@ app.put("/admin/numbering/:key", async (request, reply) => {
     where: { key: params.data.key },
     data: { ...parsed.data, next_value: BigInt(parsed.data.next_value) }
   });
+});
+
+const attachmentSignSchema = z.object({
+  project_id: z.uuid(),
+  entity_type: z.enum(["daily_log", "work_order", "inspection", "issue"]),
+  entity_id: z.uuid()
+});
+const attachmentConfirmSchema = attachmentSignSchema.extend({
+  public_id: z.string().trim().min(1).max(500),
+  secure_url: z.string().url(),
+  resource_type: z.enum(["image", "raw", "video"]).default("image"),
+  format: z.string().trim().max(30).nullable().optional(),
+  filename: z.string().trim().max(500).nullable().optional(),
+  mime_type: z.string().trim().max(200).nullable().optional(),
+  size_bytes: z.number().int().nonnegative().nullable().optional()
+});
+
+app.post("/attachments/sign", async (request, reply) => {
+  const context = await companyContext(request, reply, "attachments.create");
+  if (!context) return;
+  const parsed = attachmentSignSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "Invalid attachment request" });
+  if (!cloudinaryConfigured) return reply.code(503).send({ error: "Cloudinary is not configured" });
+  const timestamp = Math.floor(Date.now() / 1000);
+  const folder = process.env.CLOUDINARY_UPLOAD_FOLDER ?? "cems";
+  const params = { timestamp, folder };
+  const signature = cloudinary.utils.api_sign_request(params, process.env.CLOUDINARY_API_SECRET!);
+  return { cloud_name: process.env.CLOUDINARY_CLOUD_NAME, api_key: process.env.CLOUDINARY_API_KEY, timestamp, signature, folder };
+});
+
+app.post("/attachments", async (request, reply) => {
+  const context = await companyContext(request, reply, "attachments.create");
+  if (!context) return;
+  const parsed = attachmentConfirmSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "Invalid attachment" });
+  const rows = await db.$queryRaw<Array<Record<string, unknown>>>(Prisma.sql`
+    insert into public.attachments (project_id, entity_type, entity_id, public_id, secure_url, resource_type, format, filename, mime_type, size_bytes, uploaded_by)
+    values (${parsed.data.project_id}::uuid, ${parsed.data.entity_type}, ${parsed.data.entity_id}::uuid,
+      ${parsed.data.public_id}, ${parsed.data.secure_url}, ${parsed.data.resource_type}, ${parsed.data.format ?? null},
+      ${parsed.data.filename ?? null}, ${parsed.data.mime_type ?? null}, ${parsed.data.size_bytes ?? null}, ${context.userId}::uuid)
+    on conflict (provider, public_id) do update set secure_url = excluded.secure_url
+    returning id, project_id, entity_type, entity_id, public_id, secure_url, resource_type, format, filename, mime_type, size_bytes, created_at
+  `);
+  return reply.code(201).send(rows[0]);
+});
+
+app.get("/notifications", async (request, reply) => {
+  const context = await companyContext(request, reply, "notifications.view");
+  if (!context) return;
+  return db.$queryRaw(Prisma.sql`
+    select id, type, entity_type, entity_id, title, message, read_at, email_sent_at, created_at
+    from public.notifications where user_id = ${context.userId}::uuid order by created_at desc limit 100
+  `);
+});
+
+app.post("/notifications/create", async (request, reply) => {
+  const parsed = z.object({
+    user_id: z.uuid(),
+    type: z.string().trim().min(1).max(100),
+    entity_type: z.string().trim().max(100).nullable().optional(),
+    entity_id: z.uuid().nullable().optional(),
+    title: z.string().trim().min(1).max(300),
+    message: z.string().trim().max(5000).nullable().optional(),
+    send_email: z.boolean().optional()
+  }).safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "Invalid notification" });
+  const rows = await db.$queryRaw<Array<Record<string, unknown>>>(Prisma.sql`
+    insert into public.notifications (user_id, type, entity_type, entity_id, title, message)
+    values (${parsed.data.user_id}::uuid, ${parsed.data.type}, ${parsed.data.entity_type ?? null}, ${parsed.data.entity_id ?? null}::uuid, ${parsed.data.title}, ${parsed.data.message ?? null})
+    returning id, user_id, type, entity_type, entity_id, title, message, created_at
+  `);
+  const notification = rows[0];
+  if (parsed.data.send_email && mailTransport) {
+    const users = await db.$queryRaw<Array<{ email: string }>>(Prisma.sql`select email from public.users where id = ${parsed.data.user_id}::uuid and is_active = true`);
+    if (users[0]) {
+      await mailTransport.sendMail({
+        from: process.env.SMTP_FROM ?? "CEMS <noreply@example.com>",
+        to: users[0].email,
+        subject: parsed.data.title,
+        text: parsed.data.message ?? parsed.data.title,
+        html: `<p>${parsed.data.message ?? parsed.data.title}</p>`
+      });
+      await db.$executeRaw(Prisma.sql`update public.notifications set email_sent_at = now() where id = ${notification.id}::uuid`);
+    }
+  }
+  return reply.code(201).send(notification);
+});
+
+app.post("/notifications/:id/read", async (request, reply) => {
+  const context = await companyContext(request, reply, "notifications.view");
+  if (!context) return;
+  const params = z.object({ id: z.uuid() }).safeParse(request.params);
+  if (!params.success) return reply.code(400).send({ error: "Invalid notification" });
+  await db.$executeRaw(Prisma.sql`update public.notifications set read_at = now() where id = ${params.data.id}::uuid and user_id = ${context.userId}::uuid`);
+  return { status: "read" };
+});
+
+app.post("/admin/notifications/test-email", async (request, reply) => {
+  const context = await companyContext(request, reply, "company_settings.admin");
+  if (!context) return;
+  if (!mailTransport) return reply.code(503).send({ error: "SMTP is not configured" });
+  const parsed = z.object({ email: z.string().trim().email() }).safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "Invalid email address" });
+  await mailTransport.sendMail({
+    from: process.env.SMTP_FROM ?? "CEMS <noreply@example.com>",
+    to: parsed.data.email,
+    subject: "CEMS SMTP test",
+    text: "CEMS SMTP notification delivery is configured correctly.",
+    html: "<p>CEMS SMTP notification delivery is configured correctly.</p>"
+  });
+  return { status: "sent" };
 });
 
 await service.start();

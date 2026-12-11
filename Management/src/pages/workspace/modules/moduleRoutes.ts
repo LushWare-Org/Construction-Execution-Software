@@ -3,9 +3,11 @@ import type { ModuleName } from "./types";
 export const moduleRoutes: Record<ModuleName, string> = {
   Dashboard: "/",
   Projects: "/projects",
+  "Company & Project Setup": "/company-project-setup",
   "WBS & Work Packages": "/wbs-work-packages",
   "Planning & Schedule": "/planning-schedule",
   "Work Orders": "/work-orders",
+  "Daily Logs": "/daily-logs",
   "Materials & Procurement": "/materials-procurement",
   Workforce: "/workforce",
   Equipment: "/equipment",

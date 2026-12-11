@@ -1,7 +1,7 @@
 import type { AuthUser } from "../lib/auth";
 import type { PublicBranding } from "../lib/api";
 import {
-  Activity, CalendarDays, ChartNoAxesCombined, CircleDollarSign,
+  Activity, CalendarDays, ChartNoAxesCombined, CircleDollarSign, ClipboardCheck,
   ClipboardList, FileText, FolderKanban, HardHat, HelpCircle, LogOut,
   Home, Network, Package, Settings, ShieldCheck, Truck, UsersRound
 } from "lucide-react";
@@ -11,9 +11,11 @@ import type { ModuleName } from "./workspace/modules/types";
 const navItems: { label: ModuleName; icon: LucideIcon }[] = [
   { label: "Dashboard", icon: Home },
   { label: "Projects", icon: FolderKanban },
+  { label: "Company & Project Setup", icon: Network },
   { label: "WBS & Work Packages", icon: Network },
   { label: "Planning & Schedule", icon: CalendarDays },
   { label: "Work Orders", icon: ClipboardList },
+  { label: "Daily Logs", icon: ClipboardCheck },
   { label: "Materials & Procurement", icon: Package },
   { label: "Workforce", icon: UsersRound },
   { label: "Equipment", icon: Truck },

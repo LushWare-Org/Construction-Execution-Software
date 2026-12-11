@@ -1,3 +1,29 @@
+create or replace function public.current_user_id()
+returns uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select auth.uid()
+$$;
+
+create or replace function public.has_company_permission(permission_key text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1
+    from public.user_roles user_role
+    join public.role_permissions role_permission on role_permission.role_id = user_role.role_id
+    where user_role.user_id = auth.uid()
+      and role_permission.permission = permission_key
+  )
+$$;
+
 create table if not exists public.lookup_lists (
   id uuid primary key default gen_random_uuid(),
   key text not null unique check (char_length(trim(key)) between 1 and 100),

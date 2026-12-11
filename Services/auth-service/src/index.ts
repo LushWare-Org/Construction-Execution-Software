@@ -119,6 +119,24 @@ async function currentUser(request: FastifyRequest) {
   return user?.is_active ? user : null;
 }
 
+async function requireCompanyAdmin(request: FastifyRequest, reply: FastifyReply) {
+  const user = await currentUser(request);
+  if (!user) {
+    reply.code(401).send({ error: "Not signed in" });
+    return null;
+  }
+  if (user.role === "admin") return user;
+  const adminRole = await db.userRole.findFirst({
+    where: { user_id: user.id, role: { key: "company_admin" } },
+    select: { role_id: true }
+  });
+  if (!adminRole) {
+    reply.code(403).send({ error: "Company administrator access required" });
+    return null;
+  }
+  return user;
+}
+
 /** Stores a new refresh token (a new family unless one is given) and sets both cookies. */
 async function startSession(request: FastifyRequest, reply: FastifyReply, user: UserRow, familyId: string = randomUUID()) {
   const refreshToken = newRefreshToken();
@@ -268,6 +286,158 @@ app.post("/logout", async (request, reply) => {
   }
   clearSessionCookies(reply);
   return reply.code(204).send();
+});
+
+const companyUserCreateSchema = z.object({
+  email: z.string().trim().toLowerCase().max(320).pipe(z.email()),
+  full_name: z.string().trim().max(200),
+  password: z.string().min(MIN_PASSWORD_LENGTH).max(MAX_PASSWORD_LENGTH),
+  role_key: z.string().trim().min(1).max(100).default("member")
+});
+const companyUserUpdateSchema = z.object({
+  full_name: z.string().trim().max(200).optional(),
+  is_active: z.boolean().optional(),
+  role_key: z.string().trim().min(1).max(100).optional()
+}).refine((value) => Object.keys(value).length > 0, "Provide at least one field");
+const resetPasswordSchema = z.object({
+  password: z.string().min(MIN_PASSWORD_LENGTH).max(MAX_PASSWORD_LENGTH)
+});
+const userIdParamsSchema = z.object({ id: z.uuid() });
+
+function publicCompanyUser(user: {
+  id: string;
+  email: string;
+  full_name: string;
+  role: string;
+  is_active: boolean;
+  failed_login_count: number;
+  locked_until: Date | null;
+  last_login_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
+  user_roles: Array<{ role: { id: string; key: string; name: string; scope: string } }>;
+}) {
+  return {
+    id: user.id,
+    email: user.email,
+    full_name: user.full_name,
+    role: user.role,
+    is_active: user.is_active,
+    failed_login_count: user.failed_login_count,
+    locked_until: user.locked_until,
+    last_login_at: user.last_login_at,
+    created_at: user.created_at,
+    updated_at: user.updated_at,
+    company_roles: user.user_roles.filter(({ role }) => role.scope === "company").map(({ role }) => ({ id: role.id, key: role.key, name: role.name }))
+  };
+}
+
+app.get("/admin/roles", async (request, reply) => {
+  if (!await requireCompanyAdmin(request, reply)) return;
+  return db.role.findMany({
+    where: { scope: "company" },
+    orderBy: { name: "asc" },
+    select: { id: true, key: true, name: true, system: true }
+  });
+});
+
+app.get("/admin/users", async (request, reply) => {
+  if (!await requireCompanyAdmin(request, reply)) return;
+  const users = await db.user.findMany({
+    orderBy: [{ full_name: "asc" }, { email: "asc" }],
+    include: { user_roles: { include: { role: { select: { id: true, key: true, name: true, scope: true } } } } }
+  });
+  return users.map(publicCompanyUser);
+});
+
+app.post("/admin/users", async (request, reply) => {
+  if (!await requireCompanyAdmin(request, reply)) return;
+  const parsed = companyUserCreateSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "Invalid user" });
+  const existing = await db.user.findUnique({ where: { email: parsed.data.email }, select: { id: true } });
+  if (existing) return reply.code(409).send({ error: "A user with this email already exists" });
+
+  const roleKey = parsed.data.role_key;
+  const role = roleKey === "member" ? null : await db.role.findUnique({ where: { key: roleKey }, select: { id: true, key: true, scope: true } });
+  if (roleKey !== "member" && (!role || role.scope !== "company")) {
+    return reply.code(400).send({ error: "Invalid company role" });
+  }
+
+  const passwordHash = await hashPassword(parsed.data.password);
+  const user = await db.$transaction(async (tx) => {
+    const created = await tx.user.create({
+      data: {
+        email: parsed.data.email,
+        full_name: parsed.data.full_name,
+        role: roleKey === "company_admin" ? "admin" : "member",
+        password_hash: passwordHash
+      }
+    });
+    if (role) await tx.userRole.create({ data: { user_id: created.id, role_id: role.id } });
+    return tx.user.findUniqueOrThrow({
+      where: { id: created.id },
+      include: { user_roles: { include: { role: { select: { id: true, key: true, name: true, scope: true } } } } }
+    });
+  });
+  return reply.code(201).send(publicCompanyUser(user));
+});
+
+app.patch("/admin/users/:id", async (request, reply) => {
+  if (!await requireCompanyAdmin(request, reply)) return;
+  const params = userIdParamsSchema.safeParse(request.params);
+  const parsed = companyUserUpdateSchema.safeParse(request.body);
+  if (!params.success || !parsed.success) return reply.code(400).send({ error: "Invalid user update" });
+
+  let roleId: string | null = null;
+  if (parsed.data.role_key) {
+    if (parsed.data.role_key === "member") roleId = null;
+    else {
+      const role = await db.role.findUnique({ where: { key: parsed.data.role_key }, select: { id: true, scope: true } });
+      if (!role || role.scope !== "company") return reply.code(400).send({ error: "Invalid company role" });
+      roleId = role.id;
+    }
+  }
+
+  await db.$transaction(async (tx) => {
+    await tx.user.update({
+      where: { id: params.data.id },
+      data: {
+        ...(parsed.data.full_name !== undefined ? { full_name: parsed.data.full_name } : {}),
+        ...(parsed.data.is_active !== undefined ? { is_active: parsed.data.is_active } : {}),
+        ...(parsed.data.role_key !== undefined ? { role: parsed.data.role_key === "company_admin" ? "admin" : "member" } : {})
+      }
+    });
+    if (parsed.data.role_key) {
+      const companyRoles = await tx.role.findMany({ where: { scope: "company" }, select: { id: true } });
+      await tx.userRole.deleteMany({ where: { user_id: params.data.id, role_id: { in: companyRoles.map(({ id }) => id) } } });
+      if (roleId) await tx.userRole.create({ data: { user_id: params.data.id, role_id: roleId } });
+    }
+  });
+
+  const user = await db.user.findUniqueOrThrow({
+    where: { id: params.data.id },
+    include: { user_roles: { include: { role: { select: { id: true, key: true, name: true, scope: true } } } } }
+  });
+  if (parsed.data.is_active === false) {
+    await db.refreshToken.updateMany({ where: { user_id: params.data.id, revoked_at: null }, data: { revoked_at: new Date() } });
+  }
+  return publicCompanyUser(user);
+});
+
+app.post("/admin/users/:id/reset-password", async (request, reply) => {
+  if (!await requireCompanyAdmin(request, reply)) return;
+  const params = userIdParamsSchema.safeParse(request.params);
+  const parsed = resetPasswordSchema.safeParse(request.body);
+  if (!params.success || !parsed.success) return reply.code(400).send({ error: "Invalid password" });
+  const passwordHash = await hashPassword(parsed.data.password);
+  await db.$transaction([
+    db.user.update({
+      where: { id: params.data.id },
+      data: { password_hash: passwordHash, password_changed_at: new Date(), failed_login_count: 0, locked_until: null }
+    }),
+    db.refreshToken.updateMany({ where: { user_id: params.data.id, revoked_at: null }, data: { revoked_at: new Date() } })
+  ]);
+  return { status: "password_reset" };
 });
 
 app.post("/change-password", async (request, reply) => {

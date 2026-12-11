@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import type { AuthUser } from "../lib/auth";
 import { Check, X } from "lucide-react";
-import { api, type Project, type PublicBranding, type WorkOrder as ApiWorkOrder, type WorkOrderStatus as ApiWorkOrderStatus } from "../lib/api";
+import { api, type Project, type ProjectSummary, type PublicBranding, type WorkOrder as ApiWorkOrder, type WorkOrderStatus as ApiWorkOrderStatus } from "../lib/api";
 import { Dashboard } from "./workspace/Dashboard";
 import { WorkspaceRoute } from "./workspace/modules/routes";
 import type { ModuleName, ModulePageProps, OrderStatus, WorkOrder } from "./workspace/modules/types";
@@ -23,6 +23,7 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
   const [selectedProjectId, setSelectedProjectId] = useState("");
   const [activeModule, setActiveModule] = useState<ModuleName>("Dashboard");
   const [orders, setOrders] = useState<WorkOrder[]>([]);
+  const [summary, setSummary] = useState<ProjectSummary | null>(null);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("All statuses");
   const [settingsTab, setSettingsTab] = useState("Profile");
@@ -62,8 +63,12 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
       const initial = result.find((project) => project.status === "active") ?? result[0];
       if (initial) {
         setSelectedProjectId(initial.id);
-        const page = await api.listWorkOrders(initial.id, { limit: 50 });
+        const [page, projectSummary] = await Promise.all([
+          api.listWorkOrders(initial.id, { limit: 50 }),
+          api.getProjectSummary(initial.id)
+        ]);
         setOrders(page.items.map(fromApiWorkOrder));
+        setSummary(projectSummary);
       }
     }).catch((error: Error) => setApiError(error.message)).finally(() => setLoading(false));
   }, []);
@@ -80,8 +85,9 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
     setOrders([]);
     if (!id) return;
     try {
-      const page = await api.listWorkOrders(id, { limit: 50 });
+      const [page, projectSummary] = await Promise.all([api.listWorkOrders(id, { limit: 50 }), api.getProjectSummary(id)]);
       setOrders(page.items.map(fromApiWorkOrder));
+      setSummary(projectSummary);
       setApiError(null);
     } catch (error) { setApiError((error as Error).message); }
   }
@@ -93,8 +99,9 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
       const id = next.some((project) => project.id === selectedProjectId) ? selectedProjectId : next[0]?.id ?? "";
       setSelectedProjectId(id);
       if (id) {
-        const page = await api.listWorkOrders(id, { limit: 50 });
+        const [page, projectSummary] = await Promise.all([api.listWorkOrders(id, { limit: 50 }), api.getProjectSummary(id)]);
         setOrders(page.items.map(fromApiWorkOrder));
+        setSummary(projectSummary);
       } else setOrders([]);
       setApiError(null);
     } catch (error) { setApiError((error as Error).message); }
@@ -117,6 +124,20 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
     setOrderName(""); setOrderLocation(""); setShowOrderForm(false); navigateModule("Work Orders"); window.setTimeout(() => setNotice(""), 3500);
   }
 
+  async function updateOrderQuantity(code: string, quantity: number) {
+    const current = orders.find((order) => order.code === code);
+    if (!selectedProjectId || !current?.id) { setApiError("Select a project before changing quantity."); return; }
+    try { const updated = await api.updateWorkOrderQuantity(selectedProjectId, current.id, quantity); setOrders((all) => all.map((order) => order.code === code ? fromApiWorkOrder(updated) : order)); }
+    catch (error) { setApiError((error as Error).message); }
+  }
+
+  async function commandOrder(code: string, command: "release" | "start" | "hold" | "complete" | "close" | "reopen") {
+    const current = orders.find((order) => order.code === code);
+    if (!selectedProjectId || !current?.id) { setApiError("Select a project before issuing a command."); return; }
+    try { const updated = await api.commandWorkOrder(selectedProjectId, current.id, command); setOrders((all) => all.map((order) => order.code === code ? fromApiWorkOrder(updated) : order)); }
+    catch (error) { setApiError((error as Error).message); }
+  }
+
   async function updateOrder(code: string, status: OrderStatus) {
     const current = orders.find((order) => order.code === code);
     if (!selectedProjectId || !current?.id) {
@@ -130,6 +151,7 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
   const pageProps: ModulePageProps = {
     projectLabel, selectedProjectId, projects, orders: visibleOrders, search, onSearch: setSearch,
     statusFilter, onStatusFilter: setStatusFilter, onStatus: updateOrder,
+    onQuantity: updateOrderQuantity, onCommand: commandOrder,
     onCreateProject: () => setShowProjectForm(true), onCreateOrder: () => setShowOrderForm(true),
     settingsTab, settingsRequest, userEmail: session?.email, user: session
   };
@@ -158,7 +180,7 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
         onOpenAccountSettings={() => { setSettingsTab("Project configuration"); setSettingsRequest((count) => count + 1); navigateModule("Settings"); }}
         onSignOut={onSignOut}
       />
-      <main className="mx-auto max-w-[1700px] px-3 py-4 sm:px-5 lg:px-6">{(apiError || notice) && <div role="status" className={`mb-3 flex items-center justify-between gap-3 rounded border px-3 py-2 text-xs ${apiError ? "border-red-200 bg-red-50 text-red-800" : "border-emerald-200 bg-emerald-50 text-emerald-800"}`}>{apiError ?? notice}<button aria-label="Dismiss" onClick={() => { setApiError(null); setNotice(""); }}><X size={15} /></button></div>}{activeModule === "Dashboard" ? <Dashboard projectLabel={projectLabel} orders={orders} onStatus={updateOrder} onNavigate={navigateModule} onCreateOrder={() => setShowOrderForm(true)} onSearch={setSearch} search={search} onRefresh={() => void refreshProject()} /> : <WorkspaceRoute module={activeModule} {...pageProps} />}</main>
+      <main className="mx-auto max-w-[1700px] px-3 py-4 sm:px-5 lg:px-6">{(apiError || notice) && <div role="status" className={`mb-3 flex items-center justify-between gap-3 rounded border px-3 py-2 text-xs ${apiError ? "border-red-200 bg-red-50 text-red-800" : "border-emerald-200 bg-emerald-50 text-emerald-800"}`}>{apiError ?? notice}<button aria-label="Dismiss" onClick={() => { setApiError(null); setNotice(""); }}><X size={15} /></button></div>}{activeModule === "Dashboard" ? <Dashboard projectLabel={projectLabel} orders={orders} summary={summary} onStatus={updateOrder} onNavigate={navigateModule} onCreateOrder={() => setShowOrderForm(true)} onSearch={setSearch} search={search} onRefresh={() => void refreshProject()} /> : <WorkspaceRoute module={activeModule} {...pageProps} />}</main>
     </div>
     {showProjectForm && <Modal title="Create a project" onClose={() => setShowProjectForm(false)} onSubmit={createProject}><label className="grid gap-1 text-xs font-semibold text-slate-700">Project name<input autoFocus required value={projectName} onChange={(event) => setProjectName(event.target.value)} placeholder="e.g. North district utilities" className="rounded border border-slate-300 px-3 py-2 text-sm font-normal" /></label></Modal>}
     {showOrderForm && <Modal title="Create a work order" onClose={() => setShowOrderForm(false)} onSubmit={createOrder}><label className="grid gap-1 text-xs font-semibold text-slate-700">Activity<input autoFocus required value={orderName} onChange={(event) => setOrderName(event.target.value)} placeholder="Describe the work" className="rounded border border-slate-300 px-3 py-2 text-sm font-normal" /></label><label className="grid gap-1 text-xs font-semibold text-slate-700">Location / zone<input required value={orderLocation} onChange={(event) => setOrderLocation(event.target.value)} placeholder="e.g. Tower / Level 4" className="rounded border border-slate-300 px-3 py-2 text-sm font-normal" /></label></Modal>}

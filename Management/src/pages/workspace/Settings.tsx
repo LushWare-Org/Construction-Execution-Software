@@ -1,12 +1,12 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { KeyRound, Mail, Settings as SettingsIcon, ShieldCheck, UserRound } from "lucide-react";
-import { api, type CompanySettings, type ProjectMembership, type ProjectRole, type ProjectSettings } from "../../lib/api";
+import { api, type CompanyRole, type CompanySettings, type CompanyUser, type ProjectMembership, type ProjectRole, type ProjectSettings } from "../../lib/api";
 import { changePassword } from "../../lib/auth";
 import { cache } from "../../lib/cache";
 import { ModuleFrame, Pagination, Panel, TabBar, primaryButtonClass, usePage } from "./modules/components";
 import type { ModulePageProps } from "./modules/types";
 
-const tabs = ["Profile", "Company", "Users", "Roles & permissions", "Project configuration"];
+const tabs = ["Profile", "Company", "Users", "Project team", "Roles & permissions", "Project configuration"];
 const roles: ProjectRole[] = ["owner", "manager", "contributor", "viewer"];
 const roleLabel: Record<ProjectRole, string> = { owner: "Owner", manager: "Manager", contributor: "Contributor", viewer: "Viewer" };
 const permissions: Array<{ role: ProjectRole; view: boolean; edit: boolean; manage: boolean; scope: string }> = [
@@ -26,6 +26,8 @@ export function Settings({ projectLabel, selectedProjectId, settingsTab, setting
   const [settings, setSettings] = useState<ProjectSettings | null>(null);
   const [companySettings, setCompanySettings] = useState<CompanySettings | null>(null);
   const [memberships, setMemberships] = useState<ProjectMembership[]>([]);
+  const [companyUsers, setCompanyUsers] = useState<CompanyUser[]>([]);
+  const [companyRoles, setCompanyRoles] = useState<CompanyRole[]>([]);
   const [canManage, setCanManage] = useState(false);
   const [canManageCompany, setCanManageCompany] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -92,7 +94,27 @@ export function Settings({ projectLabel, selectedProjectId, settingsTab, setting
             window.dispatchEvent(new Event("branding-updated"));
           }, "Company settings saved")} />
         : empty("Company settings are available to company administrators."))}
-      {tab === "Users" && needsProject(!canManage ? empty("Only project owners and managers can view and manage users.") : <UsersTab memberships={memberships}
+      {tab === "Users" && (!canManageCompany
+        ? empty("Only company administrators can view and manage users.")
+        : <CompanyUsersTab
+            users={companyUsers}
+            roles={companyRoles}
+            onLoad={() => run(async () => {
+              const [roles, users] = await Promise.all([api.listCompanyRoles(), api.listCompanyUsers()]);
+              setCompanyRoles(roles); setCompanyUsers(users);
+            }, "")}
+            onCreate={(input) => run(async () => {
+              const created = await api.createCompanyUser(input);
+              setCompanyUsers((current) => [...current, created].sort((a, b) => (a.full_name || a.email).localeCompare(b.full_name || b.email)));
+            }, `${input.email} created`)}
+            onUpdate={(id, input, success) => run(async () => {
+              const updated = await api.updateCompanyUser(id, input);
+              setCompanyUsers((current) => current.map((item) => item.id === updated.id ? updated : item));
+            }, success)}
+            onResetPassword={(id, password) => run(async () => {
+              await api.resetCompanyUserPassword(id, password);
+            }, "Password reset. Other sessions have been signed out.")} />)}
+      {tab === "Project team" && needsProject(!canManage ? empty("Only project owners and managers can view and manage project members.") : <UsersTab memberships={memberships}
         onAdd={(email, role) => run(async () => {
           const created = await api.addProjectMembership(selectedProjectId, { email, role });
           setMemberships((current) => [...current, created]);
@@ -203,6 +225,76 @@ function ProfileTab({ user, projectLabel, projectRole, onChangePassword }: {
       </form>
     </div>
   </div>;
+}
+
+function CompanyUsersTab({ users, roles, onLoad, onCreate, onUpdate, onResetPassword }: {
+  users: CompanyUser[];
+  roles: CompanyRole[];
+  onLoad: () => Promise<boolean>;
+  onCreate: (input: { email: string; full_name: string; password: string; role_key: string }) => Promise<boolean>;
+  onUpdate: (id: string, input: { full_name?: string; is_active?: boolean; role_key?: string }, success: string) => Promise<boolean>;
+  onResetPassword: (id: string, password: string) => Promise<boolean>;
+}) {
+  const [email, setEmail] = useState("");
+  const [fullName, setFullName] = useState("");
+  const [password, setPassword] = useState("");
+  const [roleKey, setRoleKey] = useState("member");
+  const [creating, setCreating] = useState(false);
+
+  useEffect(() => {
+    if (users.length === 0) void onLoad();
+  }, []);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setCreating(true);
+    const created = await onCreate({ email: email.trim(), full_name: fullName.trim(), password, role_key: roleKey });
+    setCreating(false);
+    if (created) { setEmail(""); setFullName(""); setPassword(""); setRoleKey("member"); }
+  }
+
+  return <>
+    <form onSubmit={submit} className="grid gap-3 border-b border-slate-100 p-4 lg:grid-cols-[minmax(180px,1fr)_minmax(220px,1fr)_minmax(180px,1fr)_minmax(180px,.7fr)_auto] lg:items-end">
+      <label className={labelClass}>Full name<input required value={fullName} onChange={(event) => setFullName(event.target.value)} className={inputClass} /></label>
+      <label className={labelClass}>Email address<input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} className={inputClass} /></label>
+      <label className={labelClass}>Initial password<input type="password" required minLength={10} maxLength={200} value={password} onChange={(event) => setPassword(event.target.value)} className={inputClass} /></label>
+      <label className={labelClass}>Company role
+        <select value={roleKey} onChange={(event) => setRoleKey(event.target.value)} className={inputClass}>
+          <option value="member">Member</option>
+          {roles.map((role) => <option key={role.id} value={role.key}>{role.name}</option>)}
+        </select>
+      </label>
+      <button type="submit" disabled={creating} className={`${primaryButtonClass} disabled:opacity-60`}><UserRound size={14} />Create user</button>
+    </form>
+    <div className="overflow-x-auto"><table className="w-full min-w-[760px] border-collapse text-left">
+      <thead><tr>{["User", "Email", "Company role", "Status", "Actions"].map((heading) => <th key={heading} className={thClass}>{heading}</th>)}</tr></thead>
+      <tbody>{users.map((user) => {
+        const roleKeyValue = user.company_roles[0]?.key ?? "member";
+        const locked = Boolean(user.locked_until && new Date(user.locked_until) > new Date());
+        return <tr key={user.id} className="border-t border-slate-100 hover:bg-slate-50">
+          <td className="px-3 py-2 text-sm font-semibold text-slate-800">{user.full_name || "Unnamed user"}</td>
+          <td className="px-3 py-2 text-sm text-slate-600">{user.email}</td>
+          <td className="px-3 py-2"><select aria-label={`Company role of ${user.email}`} value={roleKeyValue} onChange={(event) => void onUpdate(user.id, { role_key: event.target.value }, `${user.email} role updated`)} className="rounded border border-slate-300 bg-white px-2 py-1 text-xs">
+            <option value="member">Member</option>
+            {roles.map((role) => <option key={role.id} value={role.key}>{role.name}</option>)}
+          </select></td>
+          <td className="px-3 py-2"><span className={`inline-flex rounded px-2 py-1 text-xs font-bold ring-1 ring-inset ${user.is_active ? locked ? "bg-amber-50 text-amber-700 ring-amber-600/15" : "bg-emerald-50 text-emerald-700 ring-emerald-600/15" : "bg-slate-100 text-slate-600 ring-slate-500/15"}`}>{user.is_active ? locked ? "Locked" : "Active" : "Inactive"}</span></td>
+          <td className="px-3 py-2"><div className="flex justify-end gap-3">
+            <button type="button" onClick={() => {
+              const nextPassword = window.prompt(`Enter a new password for ${user.email}. It must be at least 10 characters.`);
+              if (nextPassword !== null) {
+                if (nextPassword.length < 10) window.alert("Password must be at least 10 characters.");
+                else void onResetPassword(user.id, nextPassword);
+              }
+            }} className="text-xs font-bold text-blue-700 hover:text-blue-900">Reset password</button>
+            <button type="button" onClick={() => {
+              if (window.confirm(`${user.is_active ? "Deactivate" : "Activate"} ${user.email}?`)) void onUpdate(user.id, { is_active: !user.is_active }, `${user.email} ${user.is_active ? "deactivated" : "activated"}`);
+            }} className={`text-xs font-bold ${user.is_active ? "text-red-600 hover:text-red-800" : "text-emerald-700 hover:text-emerald-900"}`}>{user.is_active ? "Deactivate" : "Activate"}</button>
+          </div></td>
+        </tr>;
+      })}</tbody>
+    </table>{users.length === 0 && empty("No company users found.")}</div>
+  </>;
 }
 
 function UsersTab({ memberships, onAdd, onChangeRole, onRemove }: {

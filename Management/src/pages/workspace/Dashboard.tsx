@@ -1,13 +1,14 @@
 import { Activity, AlertTriangle, ArrowRight, CheckCircle2, ClipboardList, Clock3, Search } from "lucide-react";
 import { DataTable, MetricCard, Panel, WorkOrderTable, secondaryButtonClass } from "./modules/components";
 import type { ModuleName, OrderStatus, WorkOrder } from "./modules/types";
+import type { ProjectSummary } from "../../lib/api";
 
 function formatUpdatedAt(value?: string) {
   if (!value) return "Not available";
   return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
 }
 
-export function Dashboard({ projectLabel, orders, onStatus, onNavigate, onCreateOrder, onSearch, search, onRefresh }: { projectLabel: string; orders: WorkOrder[]; onStatus: (code: string, status: OrderStatus) => void; onNavigate: (module: ModuleName) => void; onCreateOrder: () => void; onSearch: (value: string) => void; search: string; onRefresh: () => void }) {
+export function Dashboard({ projectLabel, orders, summary, onStatus, onNavigate, onCreateOrder, onSearch, search, onRefresh }: { projectLabel: string; orders: WorkOrder[]; summary: ProjectSummary | null; onStatus: (code: string, status: OrderStatus) => void; onNavigate: (module: ModuleName) => void; onCreateOrder: () => void; onSearch: (value: string) => void; search: string; onRefresh: () => void }) {
   const completed = orders.filter((order) => order.status === "Complete").length;
   const inProgress = orders.filter((order) => order.status === "In progress").length;
   const blocked = orders.filter((order) => order.status === "Blocked").length;
@@ -30,6 +31,8 @@ export function Dashboard({ projectLabel, orders, onStatus, onNavigate, onCreate
       <MetricCard label="Open" value={`${open}`} detail="Not completed" icon={Clock3} color="blue" trend="Live" />
       <MetricCard label="In progress" value={`${inProgress}`} detail="Active execution" icon={Activity} color="green" trend="Live" />
       <MetricCard label="Blocked" value={`${blocked}`} detail="Requires attention" icon={AlertTriangle} color="red" trend="Live" />
+      <MetricCard label="Logs waiting" value={`${summary?.daily_logs?.Submitted ?? 0}`} detail="Daily log approvals" icon={Clock3} color="blue" trend="Today" />
+      <MetricCard label="Open constraints" value={`${summary?.open_constraints ?? 0}`} detail="Blocked by constraints" icon={AlertTriangle} color="red" trend="Live" />
     </div>
     <div className="mb-3 grid gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(280px,.8fr)]">
       <Panel title="Work Order Status" icon={CheckCircle2}>

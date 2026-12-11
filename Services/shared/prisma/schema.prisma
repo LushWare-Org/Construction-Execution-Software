@@ -141,6 +141,16 @@ model WorkOrder {
   planned_quantity Decimal? @db.Decimal(18, 3)
   actual_quantity  Decimal  @default(0) @db.Decimal(18, 3)
   unit             String?
+  wbs_node_id      String?  @db.Uuid
+  activity_id      String?  @db.Uuid
+  location_id      String?  @db.Uuid
+  cost_code_id     String?  @db.Uuid
+  crew_id          String?  @db.Uuid
+  planned_start    DateTime? @db.Date
+  planned_finish   DateTime? @db.Date
+  instructions     String?
+  priority         String   @default("Normal")
+  rework           Boolean  @default(false)
   status           String   @default("ready")
   created_by       String   @db.Uuid
   updated_by       String   @db.Uuid
