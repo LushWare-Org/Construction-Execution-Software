@@ -1,11 +1,24 @@
 import http from "node:http";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+
+const registry = JSON.parse(readFileSync(new URL("../services.json", import.meta.url), "utf8"));
+const portOf = (service) => process.env[`${service.name.toUpperCase()}_PORT`] ?? service.port;
 
 const PORT = Number(process.env.GATEWAY_PORT ?? 8080);
-const AUTH = `http://127.0.0.1:${process.env.AUTH_PORT ?? 4000}`;
+const AUTH = `http://127.0.0.1:${portOf(registry.services.find((service) => service.name === "auth"))}`;
 const INTERNAL_TOKEN = process.env.INTERNAL_SERVICE_TOKEN;
 
-const SERVICES = [{ prefix: "/api/projects", target: `http://127.0.0.1:${process.env.PROJECTS_PORT ?? 4001}` }];
+const SERVICES = registry.services.filter((service) => service.name !== "auth").map((service) => ({
+  prefix: `/api/${service.name}`,
+  strip: service.keepPrefix ? "/api" : `/api/${service.name}`,
+  target: `http://127.0.0.1:${portOf(service)}`
+}));
+const PUBLIC_ROUTES = registry.services.flatMap((service) => (service.publicRoutes ?? []).map((route) => ({
+  route,
+  target: `http://127.0.0.1:${portOf(service)}`,
+  path: route.slice("/api".length)
+})));
 
 if (!INTERNAL_TOKEN) {
   console.error("Set INTERNAL_SERVICE_TOKEN in .env");
@@ -78,12 +91,15 @@ const server = http.createServer(async (req, res) => {
     return forward(req, res, AUTH, url.slice("/api/auth".length));
   }
 
+  const publicRoute = PUBLIC_ROUTES.find(({ route }) => url === route || url.startsWith(`${route}?`));
+  if (publicRoute) return forward(req, res, publicRoute.target, publicRoute.path);
+
   const service = SERVICES.find(({ prefix }) => url === prefix || url.startsWith(`${prefix}/`) || url.startsWith(`${prefix}?`));
   if (service) {
     const user = await verify(req);
     if (user === undefined) return sendJson(res, 502, { error: `auth-service not reachable at ${AUTH}. Is it running?` });
     if (!user) return sendJson(res, 401, { error: "Invalid or missing token" });
-    return forward(req, res, service.target, url.slice("/api".length), {
+    return forward(req, res, service.target, url.slice(service.strip.length) || "/", {
       "x-internal-token": INTERNAL_TOKEN,
       "x-user-id": user.id,
       "x-user-role": user.role
@@ -93,4 +109,4 @@ const server = http.createServer(async (req, res) => {
   sendJson(res, 404, { error: "Not found" });
 });
 
-server.listen(PORT, () => console.log(`Dev gateway on http://localhost:${PORT}`));
+server.listen(PORT, () => console.log(`Dev gateway on http://localhost:${PORT} -> ${SERVICES.map((service) => service.prefix).join(", ")}`));

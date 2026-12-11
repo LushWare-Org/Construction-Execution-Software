@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import type { AuthUser } from "../lib/auth";
 import { Check, X } from "lucide-react";
-import { api, type Project, type WorkOrder as ApiWorkOrder, type WorkOrderStatus as ApiWorkOrderStatus } from "../lib/api";
+import { api, type Project, type PublicBranding, type WorkOrder as ApiWorkOrder, type WorkOrderStatus as ApiWorkOrderStatus } from "../lib/api";
 import { Dashboard } from "./workspace/Dashboard";
 import { WorkspaceRoute } from "./workspace/modules/routes";
 import type { ModuleName, ModulePageProps, OrderStatus, WorkOrder } from "./workspace/modules/types";
@@ -18,7 +18,7 @@ function fromApiWorkOrder(order: ApiWorkOrder): WorkOrder {
   return { id: order.id, code: order.code, activity: order.activity, location: order.location, crew: order.crew || "Unassigned", planned: order.planned_quantity === null ? "—" : `${order.planned_quantity}${unit}`, actual: `${order.actual_quantity}${unit}`, status: labels[order.status], updatedAt: order.updated_at };
 }
 
-export function WorkspaceShell({ session, onSignOut }: { session: AuthUser | null; onSignOut: () => void }) {
+export function WorkspaceShell({ branding, session, onSignOut }: { branding: PublicBranding; session: AuthUser | null; onSignOut: () => void }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState("");
   const [activeModule, setActiveModule] = useState<ModuleName>("Dashboard");
@@ -26,6 +26,7 @@ export function WorkspaceShell({ session, onSignOut }: { session: AuthUser | nul
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("All statuses");
   const [settingsTab, setSettingsTab] = useState("Profile");
+  const [settingsRequest, setSettingsRequest] = useState(0);
   const [loading, setLoading] = useState(true);
   const [apiError, setApiError] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
@@ -58,9 +59,11 @@ export function WorkspaceShell({ session, onSignOut }: { session: AuthUser | nul
     setOrders([]);
     api.listProjects().then(async (result) => {
       setProjects(result);
-      if (result[0]) {
-        setSelectedProjectId(result[0].id);
-        setOrders((await api.listWorkOrders(result[0].id)).map(fromApiWorkOrder));
+      const initial = result.find((project) => project.status === "active") ?? result[0];
+      if (initial) {
+        setSelectedProjectId(initial.id);
+        const page = await api.listWorkOrders(initial.id, { limit: 50 });
+        setOrders(page.items.map(fromApiWorkOrder));
       }
     }).catch((error: Error) => setApiError(error.message)).finally(() => setLoading(false));
   }, []);
@@ -76,8 +79,11 @@ export function WorkspaceShell({ session, onSignOut }: { session: AuthUser | nul
     setSelectedProjectId(id);
     setOrders([]);
     if (!id) return;
-    try { setOrders((await api.listWorkOrders(id)).map(fromApiWorkOrder)); setApiError(null); }
-    catch (error) { setApiError((error as Error).message); }
+    try {
+      const page = await api.listWorkOrders(id, { limit: 50 });
+      setOrders(page.items.map(fromApiWorkOrder));
+      setApiError(null);
+    } catch (error) { setApiError((error as Error).message); }
   }
 
   async function refreshProject() {
@@ -85,7 +91,12 @@ export function WorkspaceShell({ session, onSignOut }: { session: AuthUser | nul
     try {
       const next = await api.listProjects(); setProjects(next);
       const id = next.some((project) => project.id === selectedProjectId) ? selectedProjectId : next[0]?.id ?? "";
-      setSelectedProjectId(id); setOrders(id ? (await api.listWorkOrders(id)).map(fromApiWorkOrder) : []); setApiError(null);
+      setSelectedProjectId(id);
+      if (id) {
+        const page = await api.listWorkOrders(id, { limit: 50 });
+        setOrders(page.items.map(fromApiWorkOrder));
+      } else setOrders([]);
+      setApiError(null);
     } catch (error) { setApiError((error as Error).message); }
     finally { setLoading(false); }
   }
@@ -120,11 +131,12 @@ export function WorkspaceShell({ session, onSignOut }: { session: AuthUser | nul
     projectLabel, selectedProjectId, projects, orders: visibleOrders, search, onSearch: setSearch,
     statusFilter, onStatusFilter: setStatusFilter, onStatus: updateOrder,
     onCreateProject: () => setShowProjectForm(true), onCreateOrder: () => setShowOrderForm(true),
-    settingsTab, userEmail: session?.email
+    settingsTab, settingsRequest, userEmail: session?.email, user: session
   };
 
   return <div className="min-h-screen bg-slate-100 text-slate-800 md:grid md:grid-cols-[228px_minmax(0,1fr)]">
     <Sidebar
+      branding={branding}
       activeModule={activeModule}
       ordersCount={orders.length}
       session={session}
@@ -133,6 +145,7 @@ export function WorkspaceShell({ session, onSignOut }: { session: AuthUser | nul
     />
     <div className="min-w-0">
       <Navbar
+        branding={branding}
         activeModule={activeModule}
         projectLabel={projectLabel}
         projects={projects}
@@ -141,8 +154,8 @@ export function WorkspaceShell({ session, onSignOut }: { session: AuthUser | nul
         session={session}
         onSelectProject={(projectId) => void selectProject(projectId)}
         onNavigate={(module) => navigateModule(module)}
-        onOpenProfile={() => { setSettingsTab("Profile"); navigateModule("Settings"); }}
-        onOpenAccountSettings={() => { setSettingsTab("Project configuration"); navigateModule("Settings"); }}
+        onOpenProfile={() => { setSettingsTab("Profile"); setSettingsRequest((count) => count + 1); navigateModule("Settings"); }}
+        onOpenAccountSettings={() => { setSettingsTab("Project configuration"); setSettingsRequest((count) => count + 1); navigateModule("Settings"); }}
         onSignOut={onSignOut}
       />
       <main className="mx-auto max-w-[1700px] px-3 py-4 sm:px-5 lg:px-6">{(apiError || notice) && <div role="status" className={`mb-3 flex items-center justify-between gap-3 rounded border px-3 py-2 text-xs ${apiError ? "border-red-200 bg-red-50 text-red-800" : "border-emerald-200 bg-emerald-50 text-emerald-800"}`}>{apiError ?? notice}<button aria-label="Dismiss" onClick={() => { setApiError(null); setNotice(""); }}><X size={15} /></button></div>}{activeModule === "Dashboard" ? <Dashboard projectLabel={projectLabel} orders={orders} onStatus={updateOrder} onNavigate={navigateModule} onCreateOrder={() => setShowOrderForm(true)} onSearch={setSearch} search={search} onRefresh={() => void refreshProject()} /> : <WorkspaceRoute module={activeModule} {...pageProps} />}</main>

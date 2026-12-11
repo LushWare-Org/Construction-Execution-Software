@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { AuthUser } from "../lib/auth";
 import { Activity, Bell, Check, ChevronDown, Construction, LogOut, Settings, UserRound } from "lucide-react";
-import type { Project } from "../lib/api";
+import type { Project, PublicBranding } from "../lib/api";
 import type { ModuleName, WorkOrder } from "./workspace/modules/types";
 
 export function Navbar({
+  branding,
   activeModule,
   projectLabel,
   projects,
@@ -17,6 +18,7 @@ export function Navbar({
   onOpenAccountSettings,
   onSignOut
 }: {
+  branding: PublicBranding;
   activeModule: ModuleName;
   projectLabel: string;
   projects: Project[];
@@ -64,7 +66,7 @@ export function Navbar({
   return (
     <header ref={navbarRef} className="sticky top-0 z-20 flex min-h-16 items-center justify-between gap-3 border-b border-white/10 bg-gradient-to-r from-[#193d68] to-[#102c4d] px-4 text-white shadow-sm sm:px-5">
       <div className="hidden min-w-0 items-center gap-3 md:flex">
-        <span className="font-display text-sm font-extrabold">Lushware</span>
+        <span className="font-display text-sm font-extrabold">{branding.name}</span>
         <span className="h-5 w-px bg-white/30" />
         <span className="truncate text-sm font-semibold text-blue-50">{activeModule}</span>
       </div>

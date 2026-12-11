@@ -1,6 +1,14 @@
-import { DatabaseModule } from "./DatabaseModule";
+import { EntityPage } from "./entity/EntityPage";
+import type { SectionConfig } from "./entity/EntitySection";
 import type { ModulePageProps } from "./modules/types";
 
+const sections: SectionConfig[] = [
+  {
+    entity: "support_requests",
+    columns: ["category", "priority", "contact"]
+  }
+];
+
 export function HelpSupport(props: ModulePageProps) {
-  return <DatabaseModule {...props} module="help" title="Help & Support" description="Workspace guidance and support information." />;
+  return <EntityPage {...props} title="Help & Support" description="Support requests from the project team." sections={sections} />;
 }

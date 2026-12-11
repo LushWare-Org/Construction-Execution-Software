@@ -1,89 +1,229 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { Settings as SettingsIcon, UsersRound } from "lucide-react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { KeyRound, Mail, Settings as SettingsIcon, ShieldCheck, UserRound } from "lucide-react";
 import { api, type ProjectMembership, type ProjectRole, type ProjectSettings } from "../../lib/api";
-import { ModuleFrame, Panel, primaryButtonClass } from "./modules/components";
+import { changePassword } from "../../lib/auth";
+import { ModuleFrame, Pagination, Panel, TabBar, primaryButtonClass, usePage } from "./modules/components";
 import type { ModulePageProps } from "./modules/types";
 
-export function Settings({ projectLabel, selectedProjectId }: ModulePageProps) {
+const tabs = ["Profile", "Users", "Roles & permissions", "Project configuration"];
+const roles: ProjectRole[] = ["owner", "manager", "contributor", "viewer"];
+const roleLabel: Record<ProjectRole, string> = { owner: "Owner", manager: "Manager", contributor: "Contributor", viewer: "Viewer" };
+const permissions: Array<{ role: ProjectRole; view: boolean; edit: boolean; manage: boolean; scope: string }> = [
+  { role: "owner", view: true, edit: true, manage: true, scope: "Full control of the project, settings and members. A project always keeps at least one owner" },
+  { role: "manager", view: true, edit: true, manage: true, scope: "Same access as owner: runs the project, manages members and settings" },
+  { role: "contributor", view: true, edit: true, manage: false, scope: "Adds and updates records, cannot delete key records or manage members" },
+  { role: "viewer", view: true, edit: false, manage: false, scope: "Read-only access to every module" }
+];
+
+const inputClass = "rounded border border-slate-300 bg-white px-3 py-2 text-sm font-normal disabled:bg-slate-50 disabled:text-slate-500";
+const labelClass = "grid gap-1 text-xs font-semibold text-slate-700";
+const thClass = "bg-slate-50 px-4 py-3 text-xs font-bold uppercase tracking-wide text-slate-500";
+const empty = (text: string) => <p className="p-8 text-center text-xs text-slate-500">{text}</p>;
+
+export function Settings({ projectLabel, selectedProjectId, settingsTab, settingsRequest, user }: ModulePageProps) {
+  const [tab, setTab] = useState(settingsTab && tabs.includes(settingsTab) ? settingsTab : "Profile");
   const [settings, setSettings] = useState<ProjectSettings | null>(null);
   const [memberships, setMemberships] = useState<ProjectMembership[]>([]);
+  const [canManage, setCanManage] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
-  const [memberEmail, setMemberEmail] = useState("");
-  const [memberRole, setMemberRole] = useState<ProjectRole>("viewer");
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (settingsTab && tabs.includes(settingsTab)) setTab(settingsTab);
+  }, [settingsTab, settingsRequest]);
 
   useEffect(() => {
     let cancelled = false;
-    setSettings(null); setMemberships([]); setError(null); setSaved(false);
+    setSettings(null); setMemberships([]); setCanManage(false); setError(null); setNotice(null);
     if (!selectedProjectId) return;
     setLoading(true);
-    Promise.all([api.getProjectSettings(selectedProjectId), api.listProjectMemberships(selectedProjectId)])
-      .then(([projectSettings, projectMemberships]) => { if (!cancelled) { setSettings(projectSettings); setMemberships(projectMemberships); } })
-      .catch((reason: Error) => { if (!cancelled) setError(reason.message); })
+    Promise.allSettled([api.getProjectSettings(selectedProjectId), api.listProjectMemberships(selectedProjectId)])
+      .then(([projectSettings, projectMemberships]) => {
+        if (cancelled) return;
+        if (projectSettings.status === "fulfilled") setSettings(projectSettings.value);
+        else setError(projectSettings.reason.message);
+        if (projectMemberships.status === "fulfilled") { setMemberships(projectMemberships.value); setCanManage(true); }
+      })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [selectedProjectId]);
 
-  async function save(event: FormEvent) {
-    event.preventDefault();
-    if (!selectedProjectId || !settings) return;
-    try {
-      const updated = await api.saveProjectSettings(selectedProjectId, {
-        name: settings.name,
-        timezone: settings.timezone,
-        currency: settings.currency,
-        notes: settings.notes
-      });
-      setSettings(updated); setError(null); setSaved(true);
-      window.setTimeout(() => setSaved(false), 2500);
-    } catch (reason) { setError((reason as Error).message); }
+  function selectTab(next: string) {
+    setTab(next); setError(null); setNotice(null);
   }
 
-  async function addMember(event: FormEvent) {
-    event.preventDefault();
-    if (!selectedProjectId) return;
-    try {
-      const membership = await api.addProjectMembership(selectedProjectId, { email: memberEmail, role: memberRole });
-      setMemberships((current) => [...current, membership]); setMemberEmail(""); setMemberRole("viewer"); setError(null);
-    } catch (reason) { setError((reason as Error).message); }
+  async function run(action: () => Promise<void>, success: string) {
+    try { await action(); setError(null); setNotice(success); return true; }
+    catch (reason) { setNotice(null); setError((reason as Error).message); return false; }
   }
 
-  async function changeRole(id: string, role: ProjectRole) {
-    if (!selectedProjectId) return;
-    try {
-      const updated = await api.updateProjectMembership(selectedProjectId, id, role);
-      setMemberships((current) => current.map((membership) => membership.id === id ? updated : membership)); setError(null);
-    } catch (reason) { setError((reason as Error).message); }
-  }
+  const myMembership = memberships.find((membership) => membership.user.email === user?.email);
+  const needsProject = (content: ReactNode) => !selectedProjectId ? empty("Select a project first.") : loading ? empty("Loading…") : content;
 
-  async function removeMember(id: string) {
-    if (!selectedProjectId) return;
-    try {
-      await api.deleteProjectMembership(selectedProjectId, id);
-      setMemberships((current) => current.filter((membership) => membership.id !== id)); setError(null);
-    } catch (reason) { setError((reason as Error).message); }
-  }
-
-  return <ModuleFrame title="Settings" description="Project configuration and workspace administration." projectLabel={projectLabel}>
+  return <ModuleFrame title="Settings" description="Profile, users, roles and project configuration." projectLabel={projectLabel}>
     {error && <div role="alert" className="rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">{error}</div>}
-    <Panel title="Project settings" icon={SettingsIcon}>
-      {loading ? <p className="p-8 text-center text-xs text-slate-500">Loading project settings…</p> : !selectedProjectId ? <p className="p-8 text-center text-xs text-slate-500">Select a project to configure it.</p> : settings && <form onSubmit={save} className="grid max-w-2xl gap-4 p-5">
-        <label className="grid gap-1 text-xs font-semibold text-slate-700">Project name<input required value={settings.name} onChange={(event) => setSettings({ ...settings, name: event.target.value })} className="rounded border border-slate-300 px-3 py-2 text-sm font-normal" /></label>
-        <div className="grid gap-4 sm:grid-cols-2"><label className="grid gap-1 text-xs font-semibold text-slate-700">Timezone<input required value={settings.timezone} onChange={(event) => setSettings({ ...settings, timezone: event.target.value })} className="rounded border border-slate-300 px-3 py-2 text-sm font-normal" /></label><label className="grid gap-1 text-xs font-semibold text-slate-700">Currency<input required value={settings.currency} onChange={(event) => setSettings({ ...settings, currency: event.target.value.toUpperCase() })} className="rounded border border-slate-300 px-3 py-2 text-sm font-normal" /></label></div>
-        <label className="grid gap-1 text-xs font-semibold text-slate-700">Notes<textarea rows={5} value={settings.notes} onChange={(event) => setSettings({ ...settings, notes: event.target.value })} className="rounded border border-slate-300 px-3 py-2 text-sm font-normal" /></label>
-        <div className="flex items-center gap-3"><button type="submit" className={primaryButtonClass}>Save settings</button>{saved && <span role="status" className="text-xs font-semibold text-emerald-700">Saved to database</span>}</div>
-      </form>}
-    </Panel>
-    <Panel title="Project members" icon={UsersRound}>
-      {!selectedProjectId ? <p className="p-8 text-center text-xs text-slate-500">Select a project to manage members.</p> : <>
-        <form onSubmit={addMember} className="flex flex-wrap items-end gap-2 border-b border-slate-100 p-4">
-          <label className="grid min-w-56 flex-1 gap-1 text-xs font-semibold text-slate-700">User email<input type="email" required value={memberEmail} onChange={(event) => setMemberEmail(event.target.value)} className="rounded border border-slate-300 px-3 py-2 text-sm font-normal" /></label>
-          <label className="grid gap-1 text-xs font-semibold text-slate-700">Role<select value={memberRole} onChange={(event) => setMemberRole(event.target.value as ProjectRole)} className="h-10 rounded border border-slate-300 bg-white px-3 text-sm font-normal"><option value="owner">Owner</option><option value="manager">Manager</option><option value="contributor">Contributor</option><option value="viewer">Viewer</option></select></label>
-          <button type="submit" className={primaryButtonClass}>Add member</button>
-        </form>
-        <div className="overflow-x-auto"><table className="w-full min-w-[620px] border-collapse text-left"><thead><tr>{["Member", "Email", "Role", "Actions"].map((heading) => <th key={heading} className="bg-slate-50 px-4 py-3 text-xs font-bold uppercase text-slate-500">{heading}</th>)}</tr></thead><tbody>{memberships.map((membership) => <tr key={membership.id} className="border-t border-slate-100"><td className="px-4 py-3 text-sm text-slate-700">{membership.user.full_name || "Unnamed user"}</td><td className="px-4 py-3 text-sm text-slate-600">{membership.user.email}</td><td className="px-4 py-3"><select value={membership.role} onChange={(event) => void changeRole(membership.id, event.target.value as ProjectRole)} className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"><option value="owner">Owner</option><option value="manager">Manager</option><option value="contributor">Contributor</option><option value="viewer">Viewer</option></select></td><td className="px-4 py-3"><button type="button" onClick={() => void removeMember(membership.id)} className="text-xs font-bold text-red-600 hover:text-red-800">Remove</button></td></tr>)}</tbody></table>{memberships.length === 0 && <p className="p-8 text-center text-xs text-slate-500">No project members found.</p>}</div>
-      </>}
+    {notice && <div role="status" className="rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">{notice}</div>}
+    <Panel title="System Configuration" icon={SettingsIcon}>
+      <TabBar tabs={tabs} active={tab} onChange={selectTab} />
+      {tab === "Profile" && <ProfileTab user={user} projectLabel={projectLabel} projectRole={!selectedProjectId ? "—" : myMembership ? roleLabel[myMembership.role] : "Member"}
+        onChangePassword={(current, next) => run(() => changePassword(current, next), "Password changed. Other devices have been signed out.")} />}
+      {tab === "Users" && needsProject(!canManage ? empty("Only project owners and managers can view and manage users.") : <UsersTab memberships={memberships}
+        onAdd={(email, role) => run(async () => {
+          const created = await api.addProjectMembership(selectedProjectId, { email, role });
+          setMemberships((current) => [...current, created]);
+        }, `${email} added to ${projectLabel}`)}
+        onChangeRole={(membership, role) => run(async () => {
+          const updated = await api.updateProjectMembership(selectedProjectId, membership.id, role);
+          setMemberships((current) => current.map((item) => item.id === updated.id ? updated : item));
+        }, `${membership.user.email} is now ${roleLabel[role]}`)}
+        onRemove={(membership) => { if (window.confirm(`Remove ${membership.user.email} from ${projectLabel}?`)) void run(async () => {
+          await api.deleteProjectMembership(selectedProjectId, membership.id);
+          setMemberships((current) => current.filter((item) => item.id !== membership.id));
+        }, `${membership.user.email} removed`); }} />)}
+      {tab === "Roles & permissions" && <RolesTab memberships={memberships} showCounts={canManage} />}
+      {tab === "Project configuration" && needsProject(settings && <ConfigurationTab key={settings.project_id} settings={settings} readOnly={!canManage}
+        onSave={(input) => run(async () => { setSettings(await api.saveProjectSettings(selectedProjectId, input)); }, "Project settings saved")} />)}
     </Panel>
   </ModuleFrame>;
+}
+
+function InfoBox({ icon: Icon, label, value }: { icon: typeof Mail; label: string; value: string }) {
+  return <div className="rounded-md border border-slate-200 p-4">
+    <span className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider text-slate-400"><Icon size={14} />{label}</span>
+    <strong className="mt-2 block break-all text-sm text-slate-700">{value}</strong>
+  </div>;
+}
+
+function ProfileTab({ user, projectLabel, projectRole, onChangePassword }: {
+  user?: ModulePageProps["user"];
+  projectLabel: string;
+  projectRole: string;
+  onChangePassword: (current: string, next: string) => Promise<boolean>;
+}) {
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [saving, setSaving] = useState(false);
+  const mismatch = confirm.length > 0 && next !== confirm;
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (next !== confirm) return;
+    setSaving(true);
+    const changed = await onChangePassword(current, next);
+    setSaving(false);
+    if (changed) { setCurrent(""); setNext(""); setConfirm(""); }
+  }
+
+  const initials = (user?.full_name || user?.email || "?").split(/[\s@.]+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
+
+  return <div className="grid gap-4 p-4 lg:grid-cols-[220px_minmax(0,1fr)]">
+    <div className="flex flex-col items-center rounded-md border border-slate-200 p-5 text-center">
+      <span className="grid size-20 place-items-center rounded-full bg-blue-600 text-xl font-bold text-white">{initials}</span>
+      <strong className="mt-3 text-sm text-slate-800">{user?.full_name || user?.email || "Signed-in user"}</strong>
+      <small className="mt-1 text-xs capitalize text-slate-500">{user?.role ?? "member"}</small>
+    </div>
+    <div className="grid gap-4">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <InfoBox icon={Mail} label="Email" value={user?.email ?? "—"} />
+        <InfoBox icon={ShieldCheck} label="Project role" value={projectRole} />
+        <InfoBox icon={UserRound} label="Account status" value="Active" />
+        <InfoBox icon={SettingsIcon} label="Active project" value={projectLabel} />
+      </div>
+      <form onSubmit={submit} className="grid gap-3 rounded-md border border-slate-200 p-4">
+        <span className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider text-slate-400"><KeyRound size={14} />Change password</span>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <label className={labelClass}>Current password<input type="password" required autoComplete="current-password" value={current} onChange={(event) => setCurrent(event.target.value)} className={inputClass} /></label>
+          <label className={labelClass}>New password<input type="password" required minLength={10} maxLength={200} autoComplete="new-password" value={next} onChange={(event) => setNext(event.target.value)} className={inputClass} /></label>
+          <label className={labelClass}>Confirm new password<input type="password" required autoComplete="new-password" value={confirm} onChange={(event) => setConfirm(event.target.value)} className={inputClass} /></label>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="submit" disabled={saving || mismatch} className={`${primaryButtonClass} disabled:opacity-60`}>{saving ? "Saving…" : "Change password"}</button>
+          <small className={`text-xs ${mismatch ? "text-red-700" : "text-slate-500"}`}>{mismatch ? "The new passwords do not match." : "At least 10 characters."}</small>
+        </div>
+      </form>
+    </div>
+  </div>;
+}
+
+function UsersTab({ memberships, onAdd, onChangeRole, onRemove }: {
+  memberships: ProjectMembership[];
+  onAdd: (email: string, role: ProjectRole) => Promise<boolean>;
+  onChangeRole: (membership: ProjectMembership, role: ProjectRole) => Promise<boolean>;
+  onRemove: (membership: ProjectMembership) => void;
+}) {
+  const [email, setEmail] = useState("");
+  const [role, setRole] = useState<ProjectRole>("viewer");
+  const { rows, ...paging } = usePage(memberships);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (await onAdd(email.trim(), role)) { setEmail(""); setRole("viewer"); }
+  }
+
+  return <>
+    <form onSubmit={submit} className="flex flex-wrap items-end gap-2 border-b border-slate-100 p-3">
+      <p className="mr-auto self-center text-xs text-slate-500">Project team access and role assignments</p>
+      <label className={`${labelClass} min-w-56`}>User email<input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} className={inputClass} /></label>
+      <label className={labelClass}>Role<select value={role} onChange={(event) => setRole(event.target.value as ProjectRole)} className={inputClass}>{roles.map((item) => <option key={item} value={item}>{roleLabel[item]}</option>)}</select></label>
+      <button type="submit" className={primaryButtonClass}><UserRound size={14} />Add user</button>
+    </form>
+    <div className="overflow-x-auto"><table className="w-full min-w-[620px] border-collapse text-left">
+      <thead><tr>{["User", "Email", "Role", "Status", ""].map((heading, index) => <th key={index} className={thClass}>{heading}</th>)}</tr></thead>
+      <tbody>{rows.map((membership) => <tr key={membership.id} className="border-t border-slate-100 hover:bg-slate-50">
+        <td className="px-4 py-3 text-sm font-semibold text-slate-800">{membership.user.full_name || "Unnamed user"}</td>
+        <td className="px-4 py-3 text-sm text-slate-600">{membership.user.email}</td>
+        <td className="px-4 py-3"><select aria-label={`Role of ${membership.user.email}`} value={membership.role} onChange={(event) => void onChangeRole(membership, event.target.value as ProjectRole)} className="rounded border border-slate-300 bg-white px-2 py-1 text-xs">{roles.map((item) => <option key={item} value={item}>{roleLabel[item]}</option>)}</select></td>
+        <td className="px-4 py-3"><span className="inline-flex rounded bg-emerald-50 px-2 py-1 text-xs font-bold text-emerald-700 ring-1 ring-inset ring-emerald-600/15">Active</span></td>
+        <td className="px-4 py-3 text-right"><button type="button" onClick={() => onRemove(membership)} className="text-xs font-bold text-red-600 hover:text-red-800">Remove</button></td>
+      </tr>)}</tbody>
+    </table>{memberships.length === 0 && empty("No project members found.")}</div>
+    <Pagination {...paging} />
+  </>;
+}
+
+function RolesTab({ memberships, showCounts }: { memberships: ProjectMembership[]; showCounts: boolean }) {
+  const mark = (allowed: boolean) => <span className={`text-xs font-bold ${allowed ? "text-emerald-700" : "text-slate-400"}`}>{allowed ? "Yes" : "No"}</span>;
+  return <>
+    <p className="border-b border-slate-100 p-3 text-xs text-slate-500">What each project role can do. Assign roles in the Users tab.</p>
+    <div className="overflow-x-auto"><table className="w-full min-w-[760px] border-collapse text-left">
+      <thead><tr>{["Role", "Members", "View", "Add & edit", "Delete & manage members", "Scope"].map((heading) => <th key={heading} className={thClass}>{heading}</th>)}</tr></thead>
+      <tbody>{permissions.map((item) => <tr key={item.role} className="border-t border-slate-100 hover:bg-slate-50">
+        <td className="px-4 py-3 text-sm font-semibold text-slate-800">{roleLabel[item.role]}</td>
+        <td className="px-4 py-3 text-sm text-slate-600">{showCounts ? memberships.filter((membership) => membership.role === item.role).length : "—"}</td>
+        <td className="px-4 py-3">{mark(item.view)}</td>
+        <td className="px-4 py-3">{mark(item.edit)}</td>
+        <td className="px-4 py-3">{mark(item.manage)}</td>
+        <td className="px-4 py-3 text-xs text-slate-600">{item.scope}</td>
+      </tr>)}</tbody>
+    </table></div>
+  </>;
+}
+
+function ConfigurationTab({ settings, readOnly, onSave }: {
+  settings: ProjectSettings;
+  readOnly: boolean;
+  onSave: (input: Pick<ProjectSettings, "name" | "timezone" | "currency" | "notes">) => Promise<boolean>;
+}) {
+  const [form, setForm] = useState({ name: settings.name, timezone: settings.timezone, currency: settings.currency, notes: settings.notes });
+  const [saving, setSaving] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    await onSave(form);
+    setSaving(false);
+  }
+
+  return <form onSubmit={submit} className="grid max-w-2xl gap-4 p-5"><fieldset disabled={readOnly} className="contents">
+    {readOnly && <p className="text-xs text-slate-500">Only project owners and managers can change these settings.</p>}
+    <label className={labelClass}>Project name<input required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} className={inputClass} /></label>
+    <div className="grid gap-4 sm:grid-cols-2">
+      <label className={labelClass}>Timezone<input required value={form.timezone} onChange={(event) => setForm({ ...form, timezone: event.target.value })} className={inputClass} /></label>
+      <label className={labelClass}>Currency<input required maxLength={3} value={form.currency} onChange={(event) => setForm({ ...form, currency: event.target.value.toUpperCase() })} className={inputClass} /></label>
+    </div>
+    <label className={labelClass}>Notes<textarea rows={5} value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} className={inputClass} /></label>
+    {!readOnly && <div><button type="submit" disabled={saving} className={`${primaryButtonClass} disabled:opacity-60`}>{saving ? "Saving…" : "Save settings"}</button></div>}
+  </fieldset></form>;
 }

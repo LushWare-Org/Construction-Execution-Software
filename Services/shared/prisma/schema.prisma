@@ -31,6 +31,7 @@ model User {
 
   refresh_tokens RefreshToken[]
   memberships    ProjectMembership[]
+  audit_events   AuditEvent[]
 
   @@map("users")
 }
@@ -62,10 +63,11 @@ model Project {
   created_at DateTime @default(now()) @db.Timestamptz(6)
   updated_at DateTime @default(now()) @db.Timestamptz(6)
 
-  memberships       ProjectMembership[]
-  work_orders       WorkOrder[]
-  module_records    WorkspaceModuleRecord[]
-  settings          ProjectSettings?
+  memberships  ProjectMembership[]
+  work_orders  WorkOrder[]
+  settings     ProjectSettings?
+  cost_items   CostItem[]
+  audit_events AuditEvent[]
 
   @@map("projects")
 }
@@ -123,23 +125,27 @@ model WorkOrderEvent {
   @@map("work_order_events")
 }
 
-model WorkspaceModuleRecord {
-  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  project_id String   @db.Uuid
-  module     String
-  title      String
-  subtitle   String   @default("")
-  status     String   @default("draft")
-  details    Json     @default("{}")
-  created_by String   @db.Uuid
-  updated_by String   @db.Uuid
-  created_at DateTime @default(now()) @db.Timestamptz(6)
-  updated_at DateTime @default(now()) @db.Timestamptz(6)
+model CostItem {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  project_id  String   @db.Uuid
+  cost_code   String
+  title       String
+  description String   @default("")
+  category    String
+  status      String   @default("Planned")
+  budget      Decimal  @db.Decimal(18, 2)
+  committed   Decimal? @db.Decimal(18, 2)
+  actual      Decimal? @db.Decimal(18, 2)
+  created_by  String   @db.Uuid
+  updated_by  String   @db.Uuid
+  created_at  DateTime @default(now()) @db.Timestamptz(6)
+  updated_at  DateTime @default(now()) @db.Timestamptz(6)
 
   project Project @relation(fields: [project_id], references: [id], onDelete: Cascade)
 
-  @@index([project_id, module, updated_at])
-  @@map("workspace_module_records")
+  @@unique([project_id, cost_code])
+  @@index([project_id, updated_at])
+  @@map("cost_items")
 }
 
 model ProjectSettings {
@@ -155,4 +161,287 @@ model ProjectSettings {
   project Project @relation(fields: [project_id], references: [id], onDelete: Cascade)
 
   @@map("project_settings")
+}
+
+model AuditEvent {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  project_id   String   @db.Uuid
+  entity       String
+  entity_id    String   @db.Uuid
+  entity_label String   @default("")
+  event_type   String
+  changes      Json     @default("{}")
+  actor_id     String   @db.Uuid
+  created_at   DateTime @default(now()) @db.Timestamptz(6)
+
+  project Project @relation(fields: [project_id], references: [id], onDelete: Cascade)
+  actor   User    @relation(fields: [actor_id], references: [id])
+
+  @@index([project_id, entity, created_at])
+  @@index([entity_id, created_at])
+  @@map("audit_events")
+}
+
+model Supplier {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  project_id   String   @db.Uuid
+  name         String
+  notes        String   @default("")
+  category     String
+  contact_name String?
+  phone        String?
+  email        String?
+  status       String   @default("Active")
+  created_by   String   @db.Uuid
+  updated_by   String   @db.Uuid
+  created_at   DateTime @default(now()) @db.Timestamptz(6)
+  updated_at   DateTime @default(now()) @db.Timestamptz(6)
+
+  @@unique([project_id, name])
+  @@index([project_id, updated_at])
+  @@map("suppliers")
+}
+
+model PurchaseOrder {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  project_id    String    @db.Uuid
+  material      String
+  specification String    @default("")
+  supplier_id   String?   @db.Uuid
+  po_number     String?
+  quantity      Decimal   @db.Decimal(18, 3)
+  unit          String
+  order_value   Decimal?  @db.Decimal(18, 2)
+  required_date DateTime? @db.Date
+  status        String    @default("Requested")
+  created_by    String    @db.Uuid
+  updated_by    String    @db.Uuid
+  created_at    DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at    DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@unique([project_id, po_number])
+  @@index([project_id, updated_at])
+  @@map("purchase_orders")
+}
+
+model Delivery {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  project_id        String   @db.Uuid
+  delivery_note     String
+  remarks           String   @default("")
+  purchase_order_id String   @db.Uuid
+  delivered_date    DateTime @db.Date
+  quantity_received Decimal  @db.Decimal(18, 3)
+  received_by       String?
+  status            String   @default("Accepted")
+  created_by        String   @db.Uuid
+  updated_by        String   @db.Uuid
+  created_at        DateTime @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([project_id, updated_at])
+  @@map("deliveries")
+}
+
+model Crew {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  project_id String   @db.Uuid
+  name       String
+  assignment String   @default("")
+  trade      String
+  headcount  Decimal  @db.Decimal(18, 3)
+  supervisor String?
+  area       String?
+  daily_cost Decimal? @db.Decimal(18, 2)
+  status     String   @default("Active")
+  created_by String   @db.Uuid
+  updated_by String   @db.Uuid
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+  updated_at DateTime @default(now()) @db.Timestamptz(6)
+
+  @@unique([project_id, name])
+  @@index([project_id, updated_at])
+  @@map("crews")
+}
+
+model AttendanceRecord {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  project_id      String   @db.Uuid
+  crew_id         String   @db.Uuid
+  notes           String   @default("")
+  attendance_date DateTime @db.Date
+  present         Decimal  @db.Decimal(18, 3)
+  absent          Decimal? @db.Decimal(18, 3)
+  hours           Decimal? @db.Decimal(18, 3)
+  status          String   @default("Draft")
+  created_by      String   @db.Uuid
+  updated_by      String   @db.Uuid
+  created_at      DateTime @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime @default(now()) @db.Timestamptz(6)
+
+  @@unique([project_id, crew_id, attendance_date])
+  @@index([project_id, updated_at])
+  @@map("attendance_records")
+}
+
+model Equipment {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  project_id   String    @db.Uuid
+  name         String
+  description  String    @default("")
+  asset_tag    String
+  category     String
+  operator     String?
+  hours_used   Decimal?  @db.Decimal(18, 3)
+  next_service DateTime? @db.Date
+  daily_rate   Decimal?  @db.Decimal(18, 2)
+  status       String    @default("Operating")
+  created_by   String    @db.Uuid
+  updated_by   String    @db.Uuid
+  created_at   DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at   DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@unique([project_id, asset_tag])
+  @@index([project_id, updated_at])
+  @@map("equipment")
+}
+
+model ServiceRecord {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  project_id   String   @db.Uuid
+  equipment_id String   @db.Uuid
+  notes        String   @default("")
+  service_date DateTime @db.Date
+  service_type String
+  performed_by String?
+  cost         Decimal? @db.Decimal(18, 2)
+  status       String   @default("Scheduled")
+  created_by   String   @db.Uuid
+  updated_by   String   @db.Uuid
+  created_at   DateTime @default(now()) @db.Timestamptz(6)
+  updated_at   DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([project_id, updated_at])
+  @@map("service_records")
+}
+
+model ProgressEntry {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  project_id       String   @db.Uuid
+  title            String
+  description      String   @default("")
+  report_date      DateTime @db.Date
+  wbs_code         String?
+  planned_qty      Decimal? @db.Decimal(18, 3)
+  actual_qty       Decimal  @db.Decimal(18, 3)
+  unit             String
+  percent_complete Decimal? @db.Decimal(5, 2)
+  status           String   @default("Draft")
+  created_by       String   @db.Uuid
+  updated_by       String   @db.Uuid
+  created_at       DateTime @default(now()) @db.Timestamptz(6)
+  updated_at       DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([project_id, updated_at])
+  @@map("progress_entries")
+}
+
+model SiteIssue {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  project_id  String    @db.Uuid
+  title       String
+  description String    @default("")
+  type        String
+  priority    String
+  raised_by   String?
+  assigned_to String?
+  due_date    DateTime? @db.Date
+  status      String    @default("Open")
+  created_by  String    @db.Uuid
+  updated_by  String    @db.Uuid
+  created_at  DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at  DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@index([project_id, updated_at])
+  @@map("site_issues")
+}
+
+model Inspection {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  project_id      String   @db.Uuid
+  title           String
+  description     String   @default("")
+  inspection_type String
+  location        String
+  inspector       String?
+  inspection_date DateTime @db.Date
+  defects         Decimal? @db.Decimal(18, 3)
+  status          String   @default("Scheduled")
+  created_by      String   @db.Uuid
+  updated_by      String   @db.Uuid
+  created_at      DateTime @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([project_id, updated_at])
+  @@map("inspections")
+}
+
+model WbsPackage {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  project_id  String    @db.Uuid
+  title       String
+  description String    @default("")
+  code        String
+  discipline  String
+  area        String?
+  budget      Decimal?  @db.Decimal(18, 2)
+  start_date  DateTime? @db.Date
+  end_date    DateTime? @db.Date
+  status      String    @default("Not started")
+  created_by  String    @db.Uuid
+  updated_by  String    @db.Uuid
+  created_at  DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at  DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@unique([project_id, code])
+  @@index([project_id, updated_at])
+  @@map("wbs_packages")
+}
+
+model ScheduleActivity {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  project_id       String   @db.Uuid
+  title            String
+  description      String   @default("")
+  wbs_package_id   String?  @db.Uuid
+  start_date       DateTime @db.Date
+  finish_date      DateTime @db.Date
+  percent_complete Decimal? @db.Decimal(5, 2)
+  responsible      String?
+  status           String   @default("Not started")
+  created_by       String   @db.Uuid
+  updated_by       String   @db.Uuid
+  created_at       DateTime @default(now()) @db.Timestamptz(6)
+  updated_at       DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([project_id, updated_at])
+  @@map("schedule_activities")
+}
+
+model SupportRequest {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  project_id  String   @db.Uuid
+  title       String
+  description String   @default("")
+  category    String
+  priority    String
+  contact     String?
+  status      String   @default("Open")
+  created_by  String   @db.Uuid
+  updated_by  String   @db.Uuid
+  created_at  DateTime @default(now()) @db.Timestamptz(6)
+  updated_at  DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([project_id, updated_at])
+  @@map("support_requests")
 }

@@ -1,13 +1,18 @@
 import { useEffect, useState } from "react";
+import { api, type PublicBranding } from "./lib/api";
 import { getSession, logout, onSessionExpired, type AuthUser } from "./lib/auth";
 import { Login } from "./pages/Login";
 import { WorkspaceShell } from "./pages/WorkspaceShell";
 
+const fallbackBranding: PublicBranding = { name: "CEMS", logo_url: null };
+
 export function App() {
   const [session, setSession] = useState<AuthUser | null>(null);
+  const [branding, setBranding] = useState<PublicBranding>(fallbackBranding);
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
+    void api.getPublicBranding().then(setBranding).catch(() => undefined);
     void getSession()
       .catch(() => null)
       .then((user) => {
@@ -17,8 +22,11 @@ export function App() {
     return onSessionExpired(() => setSession(null));
   }, []);
 
-  if (!ready) return null;
-  if (!session) return <Login onLogin={setSession} />;
+  if (!ready) return <div className="flex min-h-screen flex-col items-center justify-center gap-3.5 bg-slate-100">
+    <div className="size-8 animate-spin rounded-full border-[3px] border-slate-300 border-t-[#173b63]" />
+    <span className="text-[13px] text-slate-500">Loading CEMS…</span>
+  </div>;
+  if (!session) return <Login branding={branding} onLogin={setSession} />;
 
-  return <WorkspaceShell session={session} onSignOut={() => { void logout().finally(() => setSession(null)); }} />;
+  return <WorkspaceShell branding={branding} session={session} onSignOut={() => { void logout().finally(() => setSession(null)); }} />;
 }

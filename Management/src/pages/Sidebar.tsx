@@ -1,4 +1,5 @@
 import type { AuthUser } from "../lib/auth";
+import type { PublicBranding } from "../lib/api";
 import {
   Activity, CalendarDays, ChartNoAxesCombined, CircleDollarSign,
   ClipboardList, FileText, FolderKanban, HardHat, HelpCircle, LogOut,
@@ -24,12 +25,14 @@ const navItems: { label: ModuleName; icon: LucideIcon }[] = [
 ];
 
 export function Sidebar({
+  branding,
   activeModule,
   ordersCount,
   session,
   onSelectModule,
   onSignOut
 }: {
+  branding: PublicBranding;
   activeModule: ModuleName;
   ordersCount: number;
   session: AuthUser | null;
@@ -43,11 +46,11 @@ export function Sidebar({
         onClick={() => onSelectModule("Dashboard")}
         className="flex min-h-16 items-center gap-3 border-b border-white/10 px-4 text-left text-white"
       >
-        <span className="grid size-9 shrink-0 place-items-center rounded-md bg-white/10">
-          <HardHat size={24} />
+        <span className="grid size-9 shrink-0 place-items-center overflow-hidden rounded-md bg-white/10">
+          {branding.logo_url ? <img src={branding.logo_url} alt="" className="size-full object-contain" /> : <HardHat size={24} />}
         </span>
         <span>
-          <strong className="block font-display text-xl leading-none">Lushware</strong>
+          <strong className="block font-display text-xl leading-none">{branding.name}</strong>
           <small className="mt-1 block text-[8px] font-semibold tracking-widest text-blue-100/75">
             CONSTRUCTION EXECUTION
           </small>

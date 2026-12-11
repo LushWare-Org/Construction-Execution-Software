@@ -1,0 +1,51 @@
+{
+  "services": [
+    {
+      "name": "auth",
+      "port": 4000,
+      "env": {
+        "DATABASE_URL": "required",
+        "AUTH_JWT_SECRET": "required",
+        "ACCESS_TOKEN_TTL_SECONDS": "900",
+        "REFRESH_TOKEN_TTL_DAYS": "30",
+        "COOKIE_SECURE": "true",
+        "CORS_ORIGIN": "http://localhost:5173"
+      }
+    },
+    {
+      "name": "projects",
+      "port": 4001,
+      "keepPrefix": true
+    },
+    {
+      "name": "field",
+      "port": 4002
+    },
+    {
+      "name": "resources",
+      "port": 4003
+    },
+    {
+      "name": "cost",
+      "port": 4004
+    },
+    {
+      "name": "reporting",
+      "port": 4005
+    },
+    {
+      "name": "platform",
+      "port": 4006,
+      "env": {
+        "DATABASE_URL": "required",
+        "INTERNAL_SERVICE_TOKEN": "required",
+        "CORS_ORIGIN": "http://localhost:5173",
+        "COMPANY_NAME": "CEMS",
+        "COMPANY_LOGO_URL": ""
+      },
+      "publicRoutes": [
+        "/api/public/branding"
+      ]
+    }
+  ]
+}

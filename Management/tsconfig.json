@@ -10,7 +10,8 @@
     "isolatedModules": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
-    "types": ["vite/client"]
+    "types": ["vite/client"],
+    "paths": { "@cems/entities": ["../Services/shared/src/entities/index.ts"] }
   },
   "include": ["src", "vite.config.ts"]
 }

@@ -11,6 +11,7 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
 
 # 2. Source code.
 COPY Management ./Management
+COPY Services/shared/src/entities ./Services/shared/src/entities
 RUN pnpm --dir Management build
 
 FROM nginx:1.30-alpine

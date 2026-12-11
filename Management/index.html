@@ -6,7 +6,13 @@
     <title>CEMS Management Portal</title>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#f1f5f9;font-family:system-ui,sans-serif">
+        <div style="width:32px;height:32px;border:3px solid #cbd5e1;border-top-color:#173b63;border-radius:50%;animation:boot-spin .8s linear infinite"></div>
+        <span style="font-size:13px;color:#64748b">Loading CEMS…</span>
+      </div>
+    </div>
+    <style>@keyframes boot-spin{to{transform:rotate(360deg)}}</style>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

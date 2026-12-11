@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "scripts": {
-    "dev": "pnpm --filter @cems/shared build && dotenv -e ../.env -- concurrently -k -n shared,auth,projects \"pnpm --filter @cems/shared dev\" \"pnpm --filter @cems/auth-service dev\" \"pnpm --filter @cems/projects-service dev\"",
+    "dev": "pnpm --filter @cems/shared build && dotenv -e ../.env -- concurrently -k -n shared,auth,projects,field,resources,cost,reporting,platform \"pnpm --filter @cems/shared dev\" \"pnpm --filter @cems/auth-service dev\" \"pnpm --filter @cems/projects-service dev\" \"pnpm --filter @cems/field-service dev\" \"pnpm --filter @cems/resources-service dev\" \"pnpm --filter @cems/cost-service dev\" \"pnpm --filter @cems/reporting-service dev\" \"pnpm --filter @cems/platform-service dev\"",
     "build": "pnpm --filter @cems/shared build && pnpm --filter \"@cems/*-service\" build"
   },
   "devDependencies": {

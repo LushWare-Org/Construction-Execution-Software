@@ -1,0 +1,163 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE_REPOSITORY: ghcr.io/${{ github.repository_owner }}/cems
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - name: auth
+            dockerfile: Services/Dockerfile
+            service: auth-service
+            port: 4000
+          - name: projects
+            dockerfile: Services/Dockerfile
+            service: projects-service
+            port: 4001
+          - name: field
+            dockerfile: Services/Dockerfile
+            service: field-service
+            port: 4002
+          - name: resources
+            dockerfile: Services/Dockerfile
+            service: resources-service
+            port: 4003
+          - name: cost
+            dockerfile: Services/Dockerfile
+            service: cost-service
+            port: 4004
+          - name: reporting
+            dockerfile: Services/Dockerfile
+            service: reporting-service
+            port: 4005
+          - name: platform
+            dockerfile: Services/Dockerfile
+            service: platform-service
+            port: 4006
+          - name: nginx
+            dockerfile: nginx/Dockerfile
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: true
+          tags: |
+            ${{ env.IMAGE_REPOSITORY }}/${{ matrix.name }}:${{ github.ref_name }}
+            ${{ env.IMAGE_REPOSITORY }}/${{ matrix.name }}:${{ github.sha }}
+          build-args: |
+            SERVICE=${{ matrix.service }}
+            PORT=${{ matrix.port }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy-staging:
+    needs: images
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - uses: appleboy/scp-action@v1.2.2
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          port: ${{ secrets.DEPLOY_PORT || 22 }}
+          source: nginx/docker-compose.yml
+          target: /opt/cems
+      - uses: appleboy/ssh-action@v1.2.2
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          AUTH_JWT_SECRET: ${{ secrets.AUTH_JWT_SECRET }}
+          INTERNAL_SERVICE_TOKEN: ${{ secrets.INTERNAL_SERVICE_TOKEN }}
+          CORS_ORIGIN: ${{ secrets.CORS_ORIGIN }}
+          COMPANY_NAME: ${{ secrets.COMPANY_NAME }}
+          COMPANY_LOGO_URL: ${{ secrets.COMPANY_LOGO_URL }}
+          IMAGE_TAG: ${{ github.ref_name }}
+          IMAGE_REPOSITORY: ${{ env.IMAGE_REPOSITORY }}
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          port: ${{ secrets.DEPLOY_PORT || 22 }}
+          envs: DATABASE_URL,AUTH_JWT_SECRET,INTERNAL_SERVICE_TOKEN,CORS_ORIGIN,COMPANY_NAME,COMPANY_LOGO_URL,IMAGE_TAG,IMAGE_REPOSITORY
+          script: |
+            cd /opt/cems
+            printf '%s\n' \
+              "DATABASE_URL=$DATABASE_URL" \
+              "AUTH_JWT_SECRET=$AUTH_JWT_SECRET" \
+              "INTERNAL_SERVICE_TOKEN=$INTERNAL_SERVICE_TOKEN" \
+              "CORS_ORIGIN=$CORS_ORIGIN" \
+              "COMPANY_NAME=$COMPANY_NAME" \
+              "COMPANY_LOGO_URL=$COMPANY_LOGO_URL" \
+              "IMAGE_TAG=$IMAGE_TAG" \
+              "IMAGE_REPOSITORY=$IMAGE_REPOSITORY" > .env
+            docker compose pull
+            docker run --rm --env-file .env supabase/supabase-cli:2.122.1 db push --db-url "$DATABASE_URL"
+            docker compose up -d --remove-orphans
+            docker compose ps
+
+  deploy-production:
+    needs: deploy-staging
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: appleboy/scp-action@v1.2.2
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          port: ${{ secrets.DEPLOY_PORT || 22 }}
+          source: nginx/docker-compose.yml
+          target: /opt/cems
+      - uses: appleboy/ssh-action@v1.2.2
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          AUTH_JWT_SECRET: ${{ secrets.AUTH_JWT_SECRET }}
+          INTERNAL_SERVICE_TOKEN: ${{ secrets.INTERNAL_SERVICE_TOKEN }}
+          CORS_ORIGIN: ${{ secrets.CORS_ORIGIN }}
+          COMPANY_NAME: ${{ secrets.COMPANY_NAME }}
+          COMPANY_LOGO_URL: ${{ secrets.COMPANY_LOGO_URL }}
+          IMAGE_TAG: ${{ github.ref_name }}
+          IMAGE_REPOSITORY: ${{ env.IMAGE_REPOSITORY }}
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          port: ${{ secrets.DEPLOY_PORT || 22 }}
+          envs: DATABASE_URL,AUTH_JWT_SECRET,INTERNAL_SERVICE_TOKEN,CORS_ORIGIN,COMPANY_NAME,COMPANY_LOGO_URL,IMAGE_TAG,IMAGE_REPOSITORY
+          script: |
+            cd /opt/cems
+            printf '%s\n' \
+              "DATABASE_URL=$DATABASE_URL" \
+              "AUTH_JWT_SECRET=$AUTH_JWT_SECRET" \
+              "INTERNAL_SERVICE_TOKEN=$INTERNAL_SERVICE_TOKEN" \
+              "CORS_ORIGIN=$CORS_ORIGIN" \
+              "COMPANY_NAME=$COMPANY_NAME" \
+              "COMPANY_LOGO_URL=$COMPANY_LOGO_URL" \
+              "IMAGE_TAG=$IMAGE_TAG" \
+              "IMAGE_REPOSITORY=$IMAGE_REPOSITORY" > .env
+            docker compose pull
+            docker run --rm --env-file .env supabase/supabase-cli:2.122.1 db push --db-url "$DATABASE_URL"
+            docker compose up -d --remove-orphans
+            docker compose ps

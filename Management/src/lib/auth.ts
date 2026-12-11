@@ -13,6 +13,7 @@ const baseUrl = import.meta.env.VITE_API_URL ?? "";
 
 function authFetch(path: string, init: RequestInit = {}) {
   return fetch(`${baseUrl}/api/auth${path}`, {
+    signal: AbortSignal.timeout(20_000),
     ...init,
     credentials: "include",
     headers: { "content-type": "application/json", ...init.headers }
@@ -24,40 +25,43 @@ async function readBody(response: Response): Promise<any> {
   return response.json().catch(() => null);
 }
 
-let refreshing: Promise<boolean> | null = null;
+function errorMessage(response: Response, body: any, fallback: string): string {
+  if (typeof body?.error === "string") return body.error;
+  return `${fallback} (HTTP ${response.status})`;
+}
+
+let refreshing: Promise<AuthUser | null> | null = null;
 
 /**
  * Gets new session cookies with the refresh cookie. Parallel callers share one request.
- * Returns false when the user has to sign in again.
+ * Returns null when the user has to sign in again.
  */
-export function refreshSession(): Promise<boolean> {
+export function refreshSession(): Promise<AuthUser | null> {
   refreshing ??= (async () => {
     for (let attempt = 0; attempt < 2; attempt++) {
       const response = await authFetch("/refresh", { method: "POST", body: "{}" });
-      if (response.ok) return true;
+      if (response.ok) return ((await readBody(response))?.user as AuthUser | undefined) ?? null;
       // 409: another tab refreshed at the same moment; its new cookies are already ours.
-      if (response.status !== 409) return false;
+      if (response.status !== 409) return null;
       await new Promise((resolve) => setTimeout(resolve, 300));
     }
-    return false;
-  })().finally(() => {
+    return null;
+  })().catch(() => null).finally(() => {
     refreshing = null;
   });
   return refreshing;
 }
 
 export async function getSession(): Promise<AuthUser | null> {
-  let response = await authFetch("/session");
-  if (response.status === 401 && (await refreshSession())) {
-    response = await authFetch("/session");
-  }
+  const response = await authFetch("/session");
+  if (response.status === 401) return refreshSession();
   return response.ok ? readBody(response) : null;
 }
 
 export async function login(email: string, password: string): Promise<AuthUser> {
   const response = await authFetch("/login", { method: "POST", body: JSON.stringify({ email, password }) });
   const body = await readBody(response);
-  if (!response.ok) throw new Error(body?.error ?? "Login failed");
+  if (!response.ok) throw new Error(errorMessage(response, body, "Login failed"));
   return body.user as AuthUser;
 }
 
@@ -70,7 +74,7 @@ export async function changePassword(currentPassword: string, newPassword: strin
     method: "POST",
     body: JSON.stringify({ current_password: currentPassword, new_password: newPassword })
   });
-  if (!response.ok) throw new Error((await readBody(response))?.error ?? "Could not change password");
+  if (!response.ok) throw new Error(errorMessage(response, await readBody(response), "Could not change password"));
 }
 
 /** Lets the app return to the sign-in screen when a session can no longer be refreshed. */

@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
-import Fastify, { LogController, type FastifyReply, type FastifyRequest } from "fastify";
 import cookie from "@fastify/cookie";
+import cors from "@fastify/cors";
+import helmet from "@fastify/helmet";
+import rateLimit from "@fastify/rate-limit";
+import Fastify, { LogController, type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import { createDb, INTERNAL_HEADERS, loadEnv } from "@cems/shared";
 import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, hashPassword, needsRehash, verifyPassword } from "./passwords.js";
@@ -15,7 +18,8 @@ const env = loadEnv(
     ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
     REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(30),
     // Local development uses HTTP; production must explicitly opt into secure cookies.
-    COOKIE_SECURE: z.enum(["true", "false"]).default("false")
+    COOKIE_SECURE: z.enum(["true", "false"]).default("false"),
+    CORS_ORIGIN: z.string().url().default("http://localhost:5173")
   })
 );
 
@@ -33,8 +37,12 @@ const app = Fastify({
   logger: { base: {} },
   logController: new LogController({ disableRequestLogging: true }),
   trustProxy: true,
-  requestIdHeader: INTERNAL_HEADERS.requestId
+  requestIdHeader: INTERNAL_HEADERS.requestId,
+  bodyLimit: 1_048_576
 });
+await app.register(helmet);
+await app.register(cors, { origin: env.CORS_ORIGIN, credentials: true });
+await app.register(rateLimit, { global: false });
 await app.register(cookie);
 
 app.setErrorHandler((error, request, reply) => {
@@ -131,6 +139,14 @@ async function startSession(request: FastifyRequest, reply: FastifyReply, user: 
 }
 
 app.get("/health", async () => ({ status: "ok", service: "auth-service" }));
+app.get("/ready", async (_request, reply) => {
+  try {
+    await db.$queryRawUnsafe("SELECT 1");
+    return { status: "ready", service: "auth-service" };
+  } catch {
+    return reply.code(503).send({ status: "not_ready", service: "auth-service" });
+  }
+});
 
 // Called by nginx before every /api/<service> request. Only checks the token signature and
 // expiry (no database call); deactivated users lose access when their access token expires.
@@ -144,7 +160,7 @@ app.get("/verify", async (request, reply) => {
     .send();
 });
 
-app.post("/login", async (request, reply) => {
+app.post("/login", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (request, reply) => {
   const parsed = loginSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "Enter a valid email and password" });
   const { email, password } = parsed.data;

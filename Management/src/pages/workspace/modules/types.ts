@@ -1,4 +1,5 @@
 import type { Project } from "../../../lib/api";
+import type { AuthUser } from "../../../lib/auth";
 
 export type ModuleName =
   | "Dashboard" | "Projects" | "WBS & Work Packages" | "Planning & Schedule" | "Work Orders"
@@ -33,5 +34,7 @@ export interface ModulePageProps {
   onCreateProject: () => void;
   onCreateOrder: () => void;
   settingsTab?: string;
+  settingsRequest?: number;
   userEmail?: string;
+  user?: AuthUser | null;
 }

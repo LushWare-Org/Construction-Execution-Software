@@ -11,9 +11,9 @@ import { CostControl } from "../CostControl";
 import { QualityInspections } from "../QualityInspections";
 import { SiteCoordination } from "../SiteCoordination";
 import { ProgressPerformance } from "../ProgressPerformance";
+import { HelpSupport } from "../HelpSupport";
 import { Reports } from "../Reports";
 import { Settings } from "../Settings";
-import { HelpSupport } from "../HelpSupport";
 import type { ModuleName } from "./types";
 
 export function WorkspaceRoute({ module, ...props }: ModulePageProps & { module: Exclude<ModuleName, "Dashboard"> }) {

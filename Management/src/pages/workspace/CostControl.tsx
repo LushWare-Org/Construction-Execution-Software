@@ -1,6 +1,15 @@
-import { DatabaseModule } from "./DatabaseModule";
+import { EntityPage } from "./entity/EntityPage";
+import type { SectionConfig } from "./entity/EntitySection";
 import type { ModulePageProps } from "./modules/types";
 
+const sections: SectionConfig[] = [
+  {
+    entity: "cost_items",
+    columns: ["cost_code", "category", "budget", "committed", "actual"],
+    totals: ["budget", "committed", "actual"]
+  }
+];
+
 export function CostControl(props: ModulePageProps) {
-  return <DatabaseModule {...props} module="cost" title="Cost Control" description="Budgets, commitments, actuals and forecasts." />;
+  return <EntityPage {...props} title="Cost Control" description="Budgets, commitments, actuals and forecasts." sections={sections} />;
 }

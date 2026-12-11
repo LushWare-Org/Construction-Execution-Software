@@ -22,7 +22,9 @@
     "nginx:stop": "docker-compose --env-file .env -f nginx/docker-compose.yml down",
     "nginx:reload": "docker-compose --env-file .env -f nginx/docker-compose.yml restart",
     "nginx:logs": "docker-compose --env-file .env -f nginx/docker-compose.yml logs -f",
-    "nginx:test": "docker exec cems-nginx nginx -t"
+    "nginx:test": "docker exec cems-nginx nginx -t",
+    "services:sync": "node scripts/services.mjs sync",
+    "service:new": "node scripts/services.mjs new"
   },
   "devDependencies": {
     "@types/node": "^22.13.10",

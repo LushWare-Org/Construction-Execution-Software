@@ -1,3 +1,4 @@
+import { ENTITIES, type EntityKey, type ServiceName } from "@cems/entities";
 import { notifySessionExpired, refreshSession } from "./auth";
 
 const baseUrl = import.meta.env.VITE_API_URL ?? "";
@@ -32,20 +33,27 @@ export interface WorkOrder {
   updated_at: string;
 }
 
-export type WorkspaceModule = "wbs" | "planning" | "procurement" | "workforce" | "equipment" | "cost" | "quality" | "coordination" | "progress" | "reports" | "help";
-
-export interface WorkspaceModuleRecord {
+export type EntityRecord = Record<string, string | number | null> & {
   id: string;
   project_id: string;
-  module: WorkspaceModule;
-  title: string;
-  subtitle: string;
   status: string;
-  details: Record<string, unknown>;
   created_by: string;
   updated_by: string;
   created_at: string;
   updated_at: string;
+};
+
+export type EntityInput = Record<string, string | number | null>;
+
+export interface HistoryEvent {
+  id: string;
+  entity: EntityKey;
+  entity_id: string;
+  entity_label: string;
+  event_type: "created" | "updated" | "deleted";
+  changes: Record<string, unknown>;
+  created_at: string;
+  actor: { email: string; full_name: string };
 }
 
 export interface ProjectSettings {
@@ -59,6 +67,35 @@ export interface ProjectSettings {
   updated_at: string | null;
 }
 
+export interface PublicBranding {
+  name: string;
+  logo_url: string | null;
+}
+
+export interface ListPage<T> {
+  items: T[];
+  next_cursor: string | null;
+}
+
+export interface ListOptions {
+  limit?: number;
+  cursor?: string;
+  sort?: string;
+  q?: string;
+  filters?: Record<string, string>;
+}
+
+export interface EntitySummary {
+  count: number;
+  statuses: Record<string, number>;
+  totals: Record<string, number>;
+}
+
+export interface ProjectSummary {
+  entities: Record<EntityKey, EntitySummary>;
+  work_orders: Partial<Record<WorkOrderStatus, number>>;
+}
+
 export type ProjectRole = "owner" | "manager" | "contributor" | "viewer";
 
 export interface ProjectMembership {
@@ -70,16 +107,12 @@ export interface ProjectMembership {
   user: { email: string; full_name: string };
 }
 
-/**
- * Calls the CEMS API gateway. The session cookies go along automatically; when the
- * short-lived access cookie has expired, the session is refreshed once and the call retried.
- */
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const send = () => fetch(`${baseUrl}/api${path}`, {
     ...init,
     credentials: "include",
     headers: {
-      "content-type": "application/json",
+      ...(init.body === undefined ? {} : { "content-type": "application/json" }),
       ...init.headers
     }
   });
@@ -100,25 +133,38 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return body as T;
 }
 
+const servicePath = (service: string, projectId: string) => service === "projects" ? `/projects/${projectId}` : `/${service}/projects/${projectId}`;
+
+function listQuery(options: ListOptions = {}) {
+  const query = new URLSearchParams();
+  if (options.limit) query.set("limit", String(options.limit));
+  if (options.cursor) query.set("cursor", options.cursor);
+  if (options.q) query.set("q", options.q);
+  if (options.sort) query.set("sort", options.sort);
+  for (const [key, value] of Object.entries(options.filters ?? {})) query.set(`filter[${key}]`, value);
+  const value = query.toString();
+  return value ? `?${value}` : "";
+}
+
+function normalizeListPage<T>(value: ListPage<T> | T[] | null | undefined): ListPage<T> {
+  if (Array.isArray(value)) return { items: value, next_cursor: null };
+  return { items: Array.isArray(value?.items) ? value.items : [], next_cursor: value?.next_cursor ?? null };
+}
+
 export const api = {
+  getPublicBranding: () => request<PublicBranding>("/public/branding"),
   listProjects: () => request<Project[]>("/projects"),
   createProject: (input: { name: string; status?: ProjectStatus }) =>
     request<Project>("/projects", { method: "POST", body: JSON.stringify(input) }),
   updateProject: (id: string, input: Partial<Pick<Project, "name" | "status">>) =>
     request<Project>(`/projects/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
-  listWorkOrders: (projectId: string) => request<WorkOrder[]>(`/projects/${projectId}/work-orders`),
+  listWorkOrders: (projectId: string, options: ListOptions = {}) =>
+    request<ListPage<WorkOrder> | WorkOrder[]>(`${servicePath("field", projectId)}/work-orders${listQuery(options)}`).then(normalizeListPage),
   createWorkOrder: (projectId: string, input: Pick<WorkOrder, "activity" | "location"> & Partial<Pick<WorkOrder, "crew" | "planned_quantity" | "unit">>) =>
-    request<WorkOrder>(`/projects/${projectId}/work-orders`, { method: "POST", body: JSON.stringify(input) }),
+    request<WorkOrder>(`${servicePath("field", projectId)}/work-orders`, { method: "POST", body: JSON.stringify(input) }),
   updateWorkOrder: (projectId: string, id: string, input: Pick<WorkOrder, "status">) =>
-    request<WorkOrder>(`/projects/${projectId}/work-orders/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
-  listModuleRecords: (projectId: string, module: WorkspaceModule) =>
-    request<WorkspaceModuleRecord[]>(`/projects/${projectId}/modules/${module}`),
-  createModuleRecord: (projectId: string, module: WorkspaceModule, input: Pick<WorkspaceModuleRecord, "title"> & Partial<Pick<WorkspaceModuleRecord, "subtitle" | "status" | "details">>) =>
-    request<WorkspaceModuleRecord>(`/projects/${projectId}/modules/${module}`, { method: "POST", body: JSON.stringify(input) }),
-  updateModuleRecord: (projectId: string, module: WorkspaceModule, id: string, input: Partial<Pick<WorkspaceModuleRecord, "title" | "subtitle" | "status" | "details">>) =>
-    request<WorkspaceModuleRecord>(`/projects/${projectId}/modules/${module}/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
-  deleteModuleRecord: (projectId: string, module: WorkspaceModule, id: string) =>
-    request<null>(`/projects/${projectId}/modules/${module}/${id}`, { method: "DELETE" }),
+    request<WorkOrder>(`${servicePath("field", projectId)}/work-orders/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
+  getProjectSummary: (projectId: string) => request<ProjectSummary>(`${servicePath("reporting", projectId)}/summary`),
   getProjectSettings: (projectId: string) => request<ProjectSettings>(`/projects/${projectId}/settings`),
   saveProjectSettings: (projectId: string, input: Pick<ProjectSettings, "name" | "timezone" | "currency" | "notes">) =>
     request<ProjectSettings>(`/projects/${projectId}/settings`, { method: "PUT", body: JSON.stringify(input) }),
@@ -130,3 +176,22 @@ export const api = {
   deleteProjectMembership: (projectId: string, membershipId: string) =>
     request<null>(`/projects/${projectId}/memberships/${membershipId}`, { method: "DELETE" })
 };
+
+const entityPath = (key: EntityKey, projectId: string) => `${servicePath(ENTITIES[key].service, projectId)}/${ENTITIES[key].path}`;
+
+export function entityApi(key: EntityKey) {
+  return {
+    list: (projectId: string, options: ListOptions = {}) =>
+      request<ListPage<EntityRecord> | EntityRecord[]>(`${entityPath(key, projectId)}${listQuery(options)}`).then(normalizeListPage),
+    create: (projectId: string, input: EntityInput) =>
+      request<EntityRecord>(entityPath(key, projectId), { method: "POST", body: JSON.stringify(input) }),
+    update: (projectId: string, id: string, input: EntityInput) =>
+      request<EntityRecord>(`${entityPath(key, projectId)}/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
+    remove: (projectId: string, id: string) => request<null>(`${entityPath(key, projectId)}/${id}`, { method: "DELETE" })
+  };
+}
+
+export function listHistory(service: ServiceName, projectId: string, options: { entity?: EntityKey; limit?: number } = {}) {
+  const query = new URLSearchParams({ limit: String(options.limit ?? 50), ...(options.entity ? { entity: options.entity } : {}) });
+  return request<HistoryEvent[]>(`${servicePath(service, projectId)}/history?${query}`);
+}
