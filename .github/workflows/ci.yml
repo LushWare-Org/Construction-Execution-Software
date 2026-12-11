@@ -56,4 +56,4 @@ jobs:
       - uses: actions/checkout@v4
 
       - run: docker compose -f nginx/docker-compose.yml config --quiet
-      - run: docker compose -f nginx/docker-compose.yml build --parallel 1 --progress=plain
+      - run: docker compose --parallel 1 --progress plain -f nginx/docker-compose.yml build
