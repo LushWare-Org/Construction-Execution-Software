@@ -19,6 +19,19 @@ describe("api", () => {
 
     expect(fetchMock.mock.calls[0][0]).toBe("/api/public/branding");
   });
+
+  it("loads and saves company settings through the platform service", async () => {
+    const fetchMock = stubFetch({ singleton: true, name: "Example Construction" });
+
+    await api.getCompanySettings();
+    await api.saveCompanySettings({ name: "Example Construction", currency: "USD", timezone: "UTC", week_start: "Monday", report_header: "Example" });
+
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "/api/platform/admin/settings",
+      "/api/platform/admin/settings"
+    ]);
+    expect(fetchMock.mock.calls[1][1].method).toBe("PUT");
+  });
 });
 
 describe("entityApi", () => {

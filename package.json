@@ -8,11 +8,8 @@
   "scripts": {
     "dev": "dotenv -e .env -- concurrently -k -n gateway,services,management \"node scripts/dev-gateway.mjs\" \"pnpm --dir Services dev\" \"pnpm --dir Management dev\"",
     "build": "pnpm --dir Services build && pnpm --dir Management build",
-    "test": "pnpm --dir Management test",
+    "test": "pnpm --filter @cems/shared test && pnpm --dir Management test",
     "typecheck": "pnpm --filter @cems/shared build && pnpm -r typecheck",
-    "db:start": "supabase start",
-    "db:stop": "supabase stop",
-    "db:reset": "supabase db reset",
     "db:migration": "supabase migration new",
     "db:push": "supabase db push --linked",
     "db:generate": "pnpm --filter @cems/shared generate",

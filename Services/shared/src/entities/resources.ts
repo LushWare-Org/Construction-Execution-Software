@@ -16,7 +16,7 @@ export const RESOURCES_ENTITIES = {
   },
   purchase_orders: {
     service: "resources", title: "Purchase orders", recordLabel: "purchase order", path: "purchase-orders", table: "purchase_orders", model: "purchaseOrder",
-    labelKey: "material", secondaryKey: "specification", deleteAccess: "manage",
+    labelKey: "material", secondaryKey: "specification", deleteAccess: "manage", numbering: { key: "purchase_orders", field: "po_number" },
     statuses: [status("Requested", "slate"), status("Ordered", "blue"), status("In transit", "amber"), status("Delivered", "green"), status("Cancelled", "red")],
     fields: [
       { key: "material", label: "Material", type: "text", required: true },

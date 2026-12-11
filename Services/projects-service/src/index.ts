@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { createService, Prisma, projectRoleSchema, registerEntityRoutes } from "@cems/shared";
+import { registerTreeRoutes } from "./tree-routes.js";
 
 const service = createService("projects", 4001);
 const { app, db, projectContext } = service;
@@ -18,7 +19,17 @@ const membershipIdSchema = z.object({ membershipId: z.uuid() });
 const createMembershipSchema = z.object({ email: z.string().trim().toLowerCase().pipe(z.email()), role: projectRoleSchema });
 const updateMembershipSchema = z.object({ role: projectRoleSchema });
 const projectSettingsSelect = { project_id: true, name: true, timezone: true, currency: true, notes: true, updated_by: true, created_at: true, updated_at: true } as const;
-const membershipSelect = { id: true, project_id: true, user_id: true, role: true, created_at: true, user: { select: { email: true, full_name: true } } } as const;
+const membershipSelect = { id: true, project_id: true, user_id: true, role: true, role_id: true, created_at: true, user: { select: { email: true, full_name: true } } } as const;
+
+const roleKeyForLegacyRole = (role: z.infer<typeof projectRoleSchema>) => role === "owner" || role === "manager"
+  ? "project_manager"
+  : role === "contributor" ? "site_engineer" : "viewer";
+
+async function roleIdForLegacyRole(role: z.infer<typeof projectRoleSchema>) {
+  const configured = await db.role.findUnique({ where: { key: roleKeyForLegacyRole(role) }, select: { id: true } });
+  if (!configured) throw new Error(`Missing seeded role ${roleKeyForLegacyRole(role)}`);
+  return configured.id;
+}
 
 app.get("/projects", async (request, reply) => {
   const userId = request.user?.id;
@@ -38,13 +49,13 @@ app.post("/projects", async (request, reply) => {
 });
 
 app.get("/projects/:projectId", async (request, reply) => {
-  const context = await projectContext(request, reply);
+  const context = await projectContext(request, reply, "projects.view");
   if (!context) return;
   return db.project.findUnique({ where: { id: context.projectId }, select: projectSelect });
 });
 
 app.patch("/projects/:projectId", async (request, reply) => {
-  const context = await projectContext(request, reply, "manage");
+  const context = await projectContext(request, reply, "projects.edit");
   if (!context) return;
   const parsed = updateProjectSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "Invalid project", details: z.flattenError(parsed.error) });
@@ -52,14 +63,14 @@ app.patch("/projects/:projectId", async (request, reply) => {
 });
 
 app.get("/projects/:projectId/settings", async (request, reply) => {
-  const context = await projectContext(request, reply);
+  const context = await projectContext(request, reply, "projects.view");
   if (!context) return;
   const settings = await db.projectSettings.findUnique({ where: { project_id: context.projectId }, select: projectSettingsSelect });
   return settings ?? { project_id: context.projectId, name: "", timezone: "UTC", currency: "USD", notes: "", updated_by: context.userId, created_at: null, updated_at: null };
 });
 
 app.put("/projects/:projectId/settings", async (request, reply) => {
-  const context = await projectContext(request, reply, "manage");
+  const context = await projectContext(request, reply, "projects.edit");
   if (!context) return;
   const parsed = projectSettingsSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "Invalid project settings", details: z.flattenError(parsed.error) });
@@ -72,13 +83,13 @@ app.put("/projects/:projectId/settings", async (request, reply) => {
 });
 
 app.get("/projects/:projectId/memberships", async (request, reply) => {
-  const context = await projectContext(request, reply, "manage");
+  const context = await projectContext(request, reply, "project_memberships.view");
   if (!context) return;
   return db.projectMembership.findMany({ where: { project_id: context.projectId }, orderBy: { created_at: "asc" }, select: membershipSelect });
 });
 
 app.post("/projects/:projectId/memberships", async (request, reply) => {
-  const context = await projectContext(request, reply, "manage");
+  const context = await projectContext(request, reply, "project_memberships.create");
   if (!context) return;
   const parsed = createMembershipSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "Invalid membership", details: z.flattenError(parsed.error) });
@@ -86,7 +97,7 @@ app.post("/projects/:projectId/memberships", async (request, reply) => {
   if (!member) return reply.code(404).send({ error: "User not found" });
   try {
     const membership = await db.projectMembership.create({
-      data: { project_id: context.projectId, user_id: member.id, role: parsed.data.role },
+      data: { project_id: context.projectId, user_id: member.id, role: parsed.data.role, role_id: await roleIdForLegacyRole(parsed.data.role) },
       select: membershipSelect
     });
     return reply.code(201).send(membership);
@@ -107,18 +118,22 @@ async function lastOwnerCheck(projectId: string, membershipId: string, nextRole:
 }
 
 app.patch("/projects/:projectId/memberships/:membershipId", async (request, reply) => {
-  const context = await projectContext(request, reply, "manage");
+  const context = await projectContext(request, reply, "project_memberships.edit");
   if (!context) return;
   const params = membershipIdSchema.safeParse(request.params);
   const parsed = updateMembershipSchema.safeParse(request.body);
   if (!params.success || !parsed.success) return reply.code(400).send({ error: "Invalid membership" });
   const problem = await lastOwnerCheck(context.projectId, params.data.membershipId, parsed.data.role);
   if (problem) return reply.code(problem.status).send({ error: problem.error });
-  return db.projectMembership.update({ where: { id: params.data.membershipId }, data: { role: parsed.data.role }, select: membershipSelect });
+  return db.projectMembership.update({
+    where: { id: params.data.membershipId },
+    data: { role: parsed.data.role, role_id: await roleIdForLegacyRole(parsed.data.role) },
+    select: membershipSelect
+  });
 });
 
 app.delete("/projects/:projectId/memberships/:membershipId", async (request, reply) => {
-  const context = await projectContext(request, reply, "manage");
+  const context = await projectContext(request, reply, "project_memberships.delete");
   if (!context) return;
   const params = membershipIdSchema.safeParse(request.params);
   if (!params.success) return reply.code(400).send({ error: "Invalid membership" });
@@ -129,5 +144,6 @@ app.delete("/projects/:projectId/memberships/:membershipId", async (request, rep
 });
 
 registerEntityRoutes(service, "projects");
+registerTreeRoutes(service);
 
 await service.start();

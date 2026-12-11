@@ -2,6 +2,7 @@ import { z } from "zod";
 import { Prisma } from "./generated/prisma/client.js";
 import type { Db } from "./db.js";
 import { ENTITY_KEYS, entitiesOf, entity, type EntityField, type EntityKey, type ServiceName } from "./entities/index.js";
+import { permissionFor } from "./permissions.js";
 import type { Service } from "./service.js";
 
 export type EntityRow = Record<string, unknown> & { id: string; project_id: string; status: string };
@@ -86,7 +87,9 @@ function fieldSchema(field: EntityField) {
     case "number": return z.number().finite().min(0).max(field.max ?? 1e12);
     case "money": return z.number().finite().min(0).max(1e12).transform(roundMoney);
     case "date": return z.iso.date();
-    case "select": return z.enum(field.options as [string, ...string[]]);
+    case "select": return field.lookup
+      ? z.string().trim().min(1).max(100)
+      : z.enum(field.options as [string, ...string[]]);
     case "ref": return z.uuid();
     case "longtext": return z.string().trim().max(1000);
     default: return z.string().trim().min(1).max(field.max ?? 200);
@@ -122,6 +125,35 @@ function toData(key: EntityKey, input: Record<string, unknown>) {
   }));
 }
 
+export function formatNumberingPattern(pattern: string, value: number, date = new Date()) {
+  const width = pattern.match(/\{(0+)\}/)?.[1].length ?? 0;
+  return pattern
+    .replace("{YYYY}", String(date.getUTCFullYear()))
+    .replace("{YY}", String(date.getUTCFullYear()).slice(-2))
+    .replace("{MM}", String(date.getUTCMonth() + 1).padStart(2, "0"))
+    .replace("{DD}", String(date.getUTCDate()).padStart(2, "0"))
+    .replace(/\{0+\}/, String(value).padStart(width, "0"));
+}
+
+async function applyNumbering(client: Client, key: EntityKey, input: Record<string, unknown>) {
+  const numbering = entity(key).numbering;
+  if (!numbering || typeof input[numbering.field] === "string") return input;
+  const year = new Date().getUTCFullYear();
+  const rows = await client.$queryRaw<Array<{ pattern: string; value: bigint }>>(Prisma.sql`
+    update public.numbering_sequences
+    set next_value = case
+      when reset_policy = 'yearly' and reset_year is distinct from ${year} then 2
+      else next_value + 1
+    end,
+    reset_year = case when reset_policy = 'yearly' then ${year} else reset_year end
+    where key = ${numbering.key}
+    returning pattern, (next_value - 1)::bigint as value
+  `);
+  const sequence = rows[0];
+  if (!sequence) throw new EntityError(409, `Numbering sequence ${numbering.key} is not configured`);
+  return { ...input, [numbering.field]: formatNumberingPattern(sequence.pattern, Number(sequence.value)) };
+}
+
 export function serializeEntity(key: EntityKey, row: EntityRow): EntityRow {
   const result: EntityRow = { ...row };
   for (const field of entity(key).fields) {
@@ -131,6 +163,19 @@ export function serializeEntity(key: EntityKey, row: EntityRow): EntityRow {
     else if (value === undefined) result[field.key] = field.type === "longtext" ? "" : null;
   }
   return result;
+}
+
+async function serializeEntityList(client: Client, key: EntityKey, projectId: string, rows: EntityRow[]): Promise<EntityRow[]> {
+  return Promise.all(rows.map(async (row) => {
+    const result = serializeEntity(key, row);
+    for (const field of entity(key).fields) {
+      const refId = row[field.key];
+      if (field.type !== "ref" || typeof refId !== "string") continue;
+      const target = await storeOf(client, field.ref as EntityKey).find(projectId, refId);
+      result[field.key] = target ? { id: target.id, label: await entityLabel(client, field.ref as EntityKey, target) } : { id: refId, label: "Removed" };
+    }
+    return result;
+  }));
 }
 
 function snapshot(key: EntityKey, row: EntityRow) {
@@ -158,6 +203,18 @@ async function checkRefs(client: Client, key: EntityKey, projectId: string, inpu
     const value = input[field.key];
     if (field.type !== "ref" || typeof value !== "string") continue;
     if (!await storeOf(client, field.ref as EntityKey).find(projectId, value)) throw new EntityError(400, `${field.label} not found in this project`);
+  }
+}
+
+async function checkLookups(client: Client, key: EntityKey, input: Record<string, unknown>) {
+  for (const field of entity(key).fields) {
+    const value = input[field.key];
+    if (field.type !== "select" || !field.lookup || typeof value !== "string") continue;
+    const item = await client.lookupItem.findFirst({
+      where: { active: true, value, list: { key: field.lookup } },
+      select: { id: true }
+    });
+    if (!item) throw new EntityError(400, `${field.label} is not a valid option`);
   }
 }
 
@@ -191,9 +248,11 @@ async function audit(client: Client, key: EntityKey, row: EntityRow, eventType: 
 }
 
 export async function createEntity(client: Client, key: EntityKey, projectId: string, actorId: string, input: Record<string, unknown>) {
-  await checkRefs(client, key, projectId, input);
-  checkDateOrder(key, input);
-  const row = serializeEntity(key, await storeOf(client, key).create({ ...toData(key, input), project_id: projectId, created_by: actorId, updated_by: actorId }));
+  const numbered = await applyNumbering(client, key, input);
+  await checkRefs(client, key, projectId, numbered);
+  await checkLookups(client, key, numbered);
+  checkDateOrder(key, numbered);
+  const row = serializeEntity(key, await storeOf(client, key).create({ ...toData(key, numbered), project_id: projectId, created_by: actorId, updated_by: actorId }));
   await audit(client, key, row, "created", snapshot(key, row), actorId);
   return row;
 }
@@ -212,6 +271,7 @@ async function updateEntity(client: Client, key: EntityKey, projectId: string, a
   if (Object.keys(changes).length === 0) return before;
   const patch = Object.fromEntries(Object.keys(changes).map((name) => [name, input[name]]));
   await checkRefs(client, key, projectId, patch);
+  await checkLookups(client, key, patch);
   checkDateOrder(key, { ...before, ...patch });
   const updated = serializeEntity(key, await store.update(id, { ...toData(key, patch), updated_by: actorId }));
   await audit(client, key, updated, "updated", changes, actorId);
@@ -320,22 +380,22 @@ export function registerEntityRoutes(service: Service, owner: ServiceName) {
     };
 
     app.get(base, async (request, reply) => {
-      const context = await projectContext(request, reply);
+      const context = await projectContext(request, reply, permissionFor(key, "view"));
       if (!context) return;
       const options = parseListOptions(key, request.query);
       const page = await storeOf(db, key).list(context.projectId, options);
-      return { items: page.items.map((row) => serializeEntity(key, row)), next_cursor: page.next_cursor };
+      return { items: await serializeEntityList(db, key, context.projectId, page.items), next_cursor: page.next_cursor };
     });
 
     app.post(base, async (request, reply) => {
-      const context = await projectContext(request, reply, "write");
+      const context = await projectContext(request, reply, permissionFor(key, "create"));
       if (!context) return;
       const input = parseBody(entitySchemas[key].create, request.body);
       return reply.code(201).send(await run((tx) => createEntity(tx, key, context.projectId, context.userId, input)));
     });
 
     app.patch(`${base}/:id`, async (request, reply) => {
-      const context = await projectContext(request, reply, "write");
+      const context = await projectContext(request, reply, permissionFor(key, "edit"));
       if (!context) return;
       const id = parseId(request.params);
       const input = parseBody(entitySchemas[key].update, request.body);
@@ -343,7 +403,7 @@ export function registerEntityRoutes(service: Service, owner: ServiceName) {
     });
 
     app.delete(`${base}/:id`, async (request, reply) => {
-      const context = await projectContext(request, reply, definition.deleteAccess ?? "write");
+      const context = await projectContext(request, reply, permissionFor(key, "delete"));
       if (!context) return;
       const id = parseId(request.params);
       await run((tx) => deleteEntity(tx, key, context.projectId, context.userId, id));
@@ -352,7 +412,7 @@ export function registerEntityRoutes(service: Service, owner: ServiceName) {
   }
 
   app.get("/projects/:projectId/history", async (request, reply) => {
-    const context = await projectContext(request, reply);
+    const context = await projectContext(request, reply, "projects.view");
     if (!context) return;
     const query = historyQuerySchema.safeParse(request.query);
     if (!query.success || (query.data.entity && !keys.includes(query.data.entity))) return reply.code(400).send({ error: "Invalid history query" });

@@ -1,0 +1,158 @@
+import { z } from "zod";
+import type { FastifyReply } from "fastify";
+import { Prisma, type Service } from "@cems/shared";
+
+const resourceParamsSchema = z.object({ resource: z.enum([
+  "units", "cost-codes", "trades", "workers", "crews", "equipment", "suppliers", "subcontractors", "materials"
+]) });
+const resourceIdParamsSchema = resourceParamsSchema.extend({ id: z.uuid() });
+const nullableText = z.string().trim().max(200).nullable().optional();
+const activeSchema = z.boolean().optional();
+
+const schemas = {
+  units: z.object({ code: z.string().trim().regex(/^[A-Za-z0-9_.-]+$/).max(100), name: z.string().trim().min(1).max(200), active: activeSchema }),
+  "cost-codes": z.object({ parent_id: z.uuid().nullable().optional(), code: z.string().trim().regex(/^[A-Za-z0-9_-]+$/).max(100), name: z.string().trim().min(1).max(200), default_category: nullableText }),
+  trades: z.object({ code: z.string().trim().regex(/^[A-Za-z0-9_-]+$/).max(100), name: z.string().trim().min(1).max(200), active: activeSchema }),
+  workers: z.object({ employee_no: z.string().trim().min(1).max(100), name: z.string().trim().min(1).max(200), trade_id: z.uuid().nullable().optional(), employment_type: z.enum(["Employee", "Contractor", "Casual"]), active: activeSchema }),
+  crews: z.object({ code: z.string().trim().regex(/^[A-Za-z0-9_-]+$/).max(100), name: z.string().trim().min(1).max(200), trade_id: z.uuid().nullable().optional(), supervisor_user_id: z.uuid().nullable().optional(), active: activeSchema }),
+  equipment: z.object({ asset_tag: z.string().trim().min(1).max(100), name: z.string().trim().min(1).max(200), class: z.string().trim().min(1).max(100), ownership: z.enum(["Own", "Rented", "Leased"]), supplier_id: z.uuid().nullable().optional(), active: activeSchema }),
+  suppliers: z.object({ code: z.string().trim().regex(/^[A-Za-z0-9_-]+$/).max(100), name: z.string().trim().min(1).max(200), category: z.string().trim().min(1).max(100), contact_name: nullableText, phone: nullableText, email: z.string().trim().email().nullable().optional(), active: activeSchema }),
+  subcontractors: z.object({ code: z.string().trim().regex(/^[A-Za-z0-9_-]+$/).max(100), name: z.string().trim().min(1).max(200), trade_id: z.uuid().nullable().optional(), active: activeSchema }),
+  materials: z.object({ code: z.string().trim().regex(/^[A-Za-z0-9_-]+$/).max(100), name: z.string().trim().min(1).max(200), unit_id: z.uuid().nullable().optional(), stocked: z.boolean().optional(), category: z.string().trim().min(1).max(100), active: activeSchema })
+} as const;
+
+type ResourceKey = keyof typeof schemas;
+
+const models: Record<ResourceKey, string> = {
+  units: "unit",
+  "cost-codes": "costCode",
+  trades: "trade",
+  workers: "companyWorker",
+  crews: "companyCrew",
+  equipment: "companyEquipment",
+  suppliers: "companySupplier",
+  subcontractors: "subcontractor",
+  materials: "material"
+};
+
+const orderBy: Record<ResourceKey, object> = {
+  units: { code: "asc" },
+  "cost-codes": { code: "asc" },
+  trades: { code: "asc" },
+  workers: { employee_no: "asc" },
+  crews: { code: "asc" },
+  equipment: { asset_tag: "asc" },
+  suppliers: { code: "asc" },
+  subcontractors: { code: "asc" },
+  materials: { code: "asc" }
+};
+
+interface ResourceDelegate {
+  findMany(args: object): Promise<Record<string, unknown>[]>
+  findUnique(args: object): Promise<Record<string, unknown> | null>
+  create(args: object): Promise<Record<string, unknown>>
+  update(args: object): Promise<Record<string, unknown>>
+  delete(args: object): Promise<Record<string, unknown>>
+}
+
+function delegateOf(service: Service, resource: ResourceKey): ResourceDelegate {
+  return (service.db as unknown as Record<string, ResourceDelegate>)[models[resource]];
+}
+
+function schemaFor(resource: ResourceKey) {
+  return schemas[resource];
+}
+
+function parsedBody(resource: ResourceKey, body: unknown, patch: boolean) {
+  const schema = schemaFor(resource) as z.ZodObject<z.ZodRawShape>;
+  const candidate = patch
+    ? schema.partial().refine((value) => Object.keys(value).length > 0, "Provide at least one field to update")
+    : schema;
+  return candidate.safeParse(body);
+}
+
+function errorResponse(error: unknown, reply: FastifyReply) {
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return reply.code(409).send({ error: "A resource with this unique value already exists" });
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003") return reply.code(409).send({ error: "Resource is linked to other records" });
+  throw error;
+}
+
+export function registerCompanyRoutes(service: Service) {
+  const { app, db, companyContext } = service;
+
+  app.get("/company/:resource", async (request, reply) => {
+    const context = await companyContext(request, reply, "company_resources.view");
+    if (!context) return;
+    const params = resourceParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.code(404).send({ error: "Resource not found" });
+    if (params.data.resource === "cost-codes") {
+      return db.$queryRaw(Prisma.sql`
+        select id, parent_id, code, name, default_category, path::text as path, created_at, updated_at
+        from public.cost_codes order by path
+      `);
+    }
+    return delegateOf(service, params.data.resource).findMany({ orderBy: orderBy[params.data.resource] });
+  });
+
+  app.post("/company/:resource", async (request, reply) => {
+    const context = await companyContext(request, reply, "company_resources.create");
+    if (!context) return;
+    const params = resourceParamsSchema.safeParse(request.params);
+    const parsed = params.success ? parsedBody(params.data.resource, request.body, false) : null;
+    if (!params.success || !parsed?.success) return reply.code(400).send({ error: "Invalid resource" });
+    try {
+      if (params.data.resource === "cost-codes") {
+        const rows = await db.$queryRaw<Array<Record<string, unknown>>>(Prisma.sql`
+          insert into public.cost_codes (parent_id, code, name, default_category)
+          values (${parsed.data.parent_id ?? null}::uuid, ${parsed.data.code}, ${parsed.data.name}, ${parsed.data.default_category ?? null})
+          returning id, parent_id, code, name, default_category, path::text as path, created_at, updated_at
+        `);
+        return reply.code(201).send(rows[0]);
+      }
+      return reply.code(201).send(await delegateOf(service, params.data.resource).create({ data: parsed.data }));
+    } catch (error) {
+      return errorResponse(error, reply);
+    }
+  });
+
+  app.patch("/company/:resource/:id", async (request, reply) => {
+    const context = await companyContext(request, reply, "company_resources.edit");
+    if (!context) return;
+    const params = resourceIdParamsSchema.safeParse(request.params);
+    const parsed = params.success ? parsedBody(params.data.resource, request.body, true) : null;
+    if (!params.success || !parsed?.success) return reply.code(400).send({ error: "Invalid resource" });
+    try {
+      if (params.data.resource === "cost-codes") {
+        await db.costCode.update({ where: { id: params.data.id }, data: parsed.data });
+        const rows = await db.$queryRaw<Array<Record<string, unknown>>>(Prisma.sql`
+          select id, parent_id, code, name, default_category, path::text as path, created_at, updated_at
+          from public.cost_codes where id = ${params.data.id}::uuid
+        `);
+        if (!rows[0]) return reply.code(404).send({ error: "Resource not found" });
+        return rows[0];
+      }
+      const delegate = delegateOf(service, params.data.resource);
+      const existing = await delegate.findUnique({ where: { id: params.data.id }, select: { id: true } });
+      if (!existing) return reply.code(404).send({ error: "Resource not found" });
+      return delegate.update({ where: { id: params.data.id }, data: parsed.data });
+    } catch (error) {
+      return errorResponse(error, reply);
+    }
+  });
+
+  app.delete("/company/:resource/:id", async (request, reply) => {
+    const context = await companyContext(request, reply, "company_resources.delete");
+    if (!context) return;
+    const params = resourceIdParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.code(400).send({ error: "Invalid resource" });
+    try {
+      const delegate = delegateOf(service, params.data.resource);
+      const existing = await delegate.findUnique({ where: { id: params.data.id }, select: { id: true } });
+      if (!existing) return reply.code(404).send({ error: "Resource not found" });
+      await delegate.delete({ where: { id: params.data.id } });
+      return reply.code(204).send();
+    } catch (error) {
+      return errorResponse(error, reply);
+    }
+  });
+}

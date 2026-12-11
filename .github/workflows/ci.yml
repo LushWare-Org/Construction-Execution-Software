@@ -42,7 +42,7 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec supabase start
-      - run: pnpm db:reset
+      - run: pnpm exec supabase db reset
 
   containers:
     runs-on: ubuntu-latest
@@ -55,5 +55,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - run: docker compose -f nginx/docker-compose.yml config
-      - run: docker compose -f nginx/docker-compose.yml build
+      - run: docker compose -f nginx/docker-compose.yml config --quiet
+      - run: docker compose -f nginx/docker-compose.yml build --parallel 1 --progress=plain

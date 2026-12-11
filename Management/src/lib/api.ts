@@ -72,6 +72,19 @@ export interface PublicBranding {
   logo_url: string | null;
 }
 
+export interface CompanySettings {
+  singleton: true;
+  name: string;
+  logo_attachment_id: string | null;
+  currency: string;
+  timezone: string;
+  week_start: "Monday" | "Tuesday" | "Wednesday" | "Thursday" | "Friday" | "Saturday" | "Sunday";
+  report_header: string;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface ListPage<T> {
   items: T[];
   next_cursor: string | null;
@@ -103,6 +116,7 @@ export interface ProjectMembership {
   project_id: string;
   user_id: string;
   role: ProjectRole;
+  role_id: string | null;
   created_at: string;
   user: { email: string; full_name: string };
 }
@@ -153,6 +167,9 @@ function normalizeListPage<T>(value: ListPage<T> | T[] | null | undefined): List
 
 export const api = {
   getPublicBranding: () => request<PublicBranding>("/public/branding"),
+  getCompanySettings: () => request<CompanySettings>("/platform/admin/settings"),
+  saveCompanySettings: (input: Pick<CompanySettings, "name" | "currency" | "timezone" | "week_start" | "report_header">) =>
+    request<CompanySettings>("/platform/admin/settings", { method: "PUT", body: JSON.stringify(input) }),
   listProjects: () => request<Project[]>("/projects"),
   createProject: (input: { name: string; status?: ProjectStatus }) =>
     request<Project>("/projects", { method: "POST", body: JSON.stringify(input) }),

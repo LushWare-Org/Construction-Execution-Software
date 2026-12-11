@@ -1,11 +1,12 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { KeyRound, Mail, Settings as SettingsIcon, ShieldCheck, UserRound } from "lucide-react";
-import { api, type ProjectMembership, type ProjectRole, type ProjectSettings } from "../../lib/api";
+import { api, type CompanySettings, type ProjectMembership, type ProjectRole, type ProjectSettings } from "../../lib/api";
 import { changePassword } from "../../lib/auth";
+import { cache } from "../../lib/cache";
 import { ModuleFrame, Pagination, Panel, TabBar, primaryButtonClass, usePage } from "./modules/components";
 import type { ModulePageProps } from "./modules/types";
 
-const tabs = ["Profile", "Users", "Roles & permissions", "Project configuration"];
+const tabs = ["Profile", "Company", "Users", "Roles & permissions", "Project configuration"];
 const roles: ProjectRole[] = ["owner", "manager", "contributor", "viewer"];
 const roleLabel: Record<ProjectRole, string> = { owner: "Owner", manager: "Manager", contributor: "Contributor", viewer: "Viewer" };
 const permissions: Array<{ role: ProjectRole; view: boolean; edit: boolean; manage: boolean; scope: string }> = [
@@ -17,14 +18,16 @@ const permissions: Array<{ role: ProjectRole; view: boolean; edit: boolean; mana
 
 const inputClass = "rounded border border-slate-300 bg-white px-3 py-2 text-sm font-normal disabled:bg-slate-50 disabled:text-slate-500";
 const labelClass = "grid gap-1 text-xs font-semibold text-slate-700";
-const thClass = "bg-slate-50 px-4 py-3 text-xs font-bold uppercase tracking-wide text-slate-500";
+const thClass = "bg-slate-50 px-3 py-2 text-xs font-bold uppercase tracking-wide text-slate-500";
 const empty = (text: string) => <p className="p-8 text-center text-xs text-slate-500">{text}</p>;
 
 export function Settings({ projectLabel, selectedProjectId, settingsTab, settingsRequest, user }: ModulePageProps) {
   const [tab, setTab] = useState(settingsTab && tabs.includes(settingsTab) ? settingsTab : "Profile");
   const [settings, setSettings] = useState<ProjectSettings | null>(null);
+  const [companySettings, setCompanySettings] = useState<CompanySettings | null>(null);
   const [memberships, setMemberships] = useState<ProjectMembership[]>([]);
   const [canManage, setCanManage] = useState(false);
+  const [canManageCompany, setCanManageCompany] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -35,15 +38,29 @@ export function Settings({ projectLabel, selectedProjectId, settingsTab, setting
 
   useEffect(() => {
     let cancelled = false;
-    setSettings(null); setMemberships([]); setCanManage(false); setError(null); setNotice(null);
+    api.getCompanySettings()
+      .then((value) => { if (!cancelled) { setCompanySettings(value); setCanManageCompany(true); } })
+      .catch(() => { if (!cancelled) setCanManageCompany(false); });
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const cacheKey = `settings:${selectedProjectId}`;
+    const cached = cache.get<{ settings: ProjectSettings | null; memberships: ProjectMembership[] | null }>(cacheKey);
+    setSettings(cached?.settings ?? null); setMemberships(cached?.memberships ?? []); setCanManage(Boolean(cached?.memberships)); setError(null); setNotice(null);
     if (!selectedProjectId) return;
-    setLoading(true);
+    setLoading(!cached);
     Promise.allSettled([api.getProjectSettings(selectedProjectId), api.listProjectMemberships(selectedProjectId)])
       .then(([projectSettings, projectMemberships]) => {
         if (cancelled) return;
         if (projectSettings.status === "fulfilled") setSettings(projectSettings.value);
         else setError(projectSettings.reason.message);
         if (projectMemberships.status === "fulfilled") { setMemberships(projectMemberships.value); setCanManage(true); }
+        cache.set(cacheKey, {
+          settings: projectSettings.status === "fulfilled" ? projectSettings.value : null,
+          memberships: projectMemberships.status === "fulfilled" ? projectMemberships.value : null
+        });
       })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
@@ -54,7 +71,7 @@ export function Settings({ projectLabel, selectedProjectId, settingsTab, setting
   }
 
   async function run(action: () => Promise<void>, success: string) {
-    try { await action(); setError(null); setNotice(success); return true; }
+    try { await action(); cache.dropPrefix("settings:"); setError(null); setNotice(success); return true; }
     catch (reason) { setNotice(null); setError((reason as Error).message); return false; }
   }
 
@@ -68,6 +85,13 @@ export function Settings({ projectLabel, selectedProjectId, settingsTab, setting
       <TabBar tabs={tabs} active={tab} onChange={selectTab} />
       {tab === "Profile" && <ProfileTab user={user} projectLabel={projectLabel} projectRole={!selectedProjectId ? "—" : myMembership ? roleLabel[myMembership.role] : "Member"}
         onChangePassword={(current, next) => run(() => changePassword(current, next), "Password changed. Other devices have been signed out.")} />}
+      {tab === "Company" && (companySettings
+        ? <CompanyTab key={companySettings.updated_at} settings={companySettings} readOnly={!canManageCompany}
+          onSave={(input) => run(async () => {
+            setCompanySettings(await api.saveCompanySettings(input));
+            window.dispatchEvent(new Event("branding-updated"));
+          }, "Company settings saved")} />
+        : empty("Company settings are available to company administrators."))}
       {tab === "Users" && needsProject(!canManage ? empty("Only project owners and managers can view and manage users.") : <UsersTab memberships={memberships}
         onAdd={(email, role) => run(async () => {
           const created = await api.addProjectMembership(selectedProjectId, { email, role });
@@ -86,6 +110,40 @@ export function Settings({ projectLabel, selectedProjectId, settingsTab, setting
         onSave={(input) => run(async () => { setSettings(await api.saveProjectSettings(selectedProjectId, input)); }, "Project settings saved")} />)}
     </Panel>
   </ModuleFrame>;
+}
+
+function CompanyTab({ settings, readOnly, onSave }: {
+  settings: CompanySettings;
+  readOnly: boolean;
+  onSave: (input: Pick<CompanySettings, "name" | "currency" | "timezone" | "week_start" | "report_header">) => Promise<boolean>;
+}) {
+  const [form, setForm] = useState({
+    name: settings.name,
+    currency: settings.currency,
+    timezone: settings.timezone,
+    week_start: settings.week_start,
+    report_header: settings.report_header
+  });
+  const [saving, setSaving] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    await onSave(form);
+    setSaving(false);
+  }
+
+  return <form onSubmit={submit} className="grid max-w-3xl gap-4 p-5"><fieldset disabled={readOnly || saving} className="contents">
+    {readOnly && <p className="text-xs text-slate-500">Only company administrators can change company settings.</p>}
+    <div className="grid gap-4 sm:grid-cols-2">
+      <label className={labelClass}>Company name<input required value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} className={inputClass} /></label>
+      <label className={labelClass}>Currency<input required value={form.currency} onChange={(event) => setForm((current) => ({ ...current, currency: event.target.value }))} className={inputClass} /></label>
+      <label className={labelClass}>Timezone<input required value={form.timezone} onChange={(event) => setForm((current) => ({ ...current, timezone: event.target.value }))} className={inputClass} /></label>
+      <label className={labelClass}>Week starts on<select value={form.week_start} onChange={(event) => setForm((current) => ({ ...current, week_start: event.target.value as CompanySettings["week_start"] }))} className={inputClass}>{["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].map((day) => <option key={day}>{day}</option>)}</select></label>
+    </div>
+    <label className={labelClass}>Report header<textarea rows={3} value={form.report_header} onChange={(event) => setForm((current) => ({ ...current, report_header: event.target.value }))} className={inputClass} /></label>
+    {!readOnly && <div><button type="submit" disabled={saving} className={`${primaryButtonClass} disabled:opacity-60`}>{saving ? "Saving…" : "Save company settings"}</button></div>}
+  </fieldset></form>;
 }
 
 function InfoBox({ icon: Icon, label, value }: { icon: typeof Mail; label: string; value: string }) {
@@ -172,11 +230,11 @@ function UsersTab({ memberships, onAdd, onChangeRole, onRemove }: {
     <div className="overflow-x-auto"><table className="w-full min-w-[620px] border-collapse text-left">
       <thead><tr>{["User", "Email", "Role", "Status", ""].map((heading, index) => <th key={index} className={thClass}>{heading}</th>)}</tr></thead>
       <tbody>{rows.map((membership) => <tr key={membership.id} className="border-t border-slate-100 hover:bg-slate-50">
-        <td className="px-4 py-3 text-sm font-semibold text-slate-800">{membership.user.full_name || "Unnamed user"}</td>
-        <td className="px-4 py-3 text-sm text-slate-600">{membership.user.email}</td>
-        <td className="px-4 py-3"><select aria-label={`Role of ${membership.user.email}`} value={membership.role} onChange={(event) => void onChangeRole(membership, event.target.value as ProjectRole)} className="rounded border border-slate-300 bg-white px-2 py-1 text-xs">{roles.map((item) => <option key={item} value={item}>{roleLabel[item]}</option>)}</select></td>
-        <td className="px-4 py-3"><span className="inline-flex rounded bg-emerald-50 px-2 py-1 text-xs font-bold text-emerald-700 ring-1 ring-inset ring-emerald-600/15">Active</span></td>
-        <td className="px-4 py-3 text-right"><button type="button" onClick={() => onRemove(membership)} className="text-xs font-bold text-red-600 hover:text-red-800">Remove</button></td>
+        <td className="px-3 py-2 text-sm font-semibold text-slate-800">{membership.user.full_name || "Unnamed user"}</td>
+        <td className="px-3 py-2 text-sm text-slate-600">{membership.user.email}</td>
+        <td className="px-3 py-2"><select aria-label={`Role of ${membership.user.email}`} value={membership.role} onChange={(event) => void onChangeRole(membership, event.target.value as ProjectRole)} className="rounded border border-slate-300 bg-white px-2 py-1 text-xs">{roles.map((item) => <option key={item} value={item}>{roleLabel[item]}</option>)}</select></td>
+        <td className="px-3 py-2"><span className="inline-flex rounded bg-emerald-50 px-2 py-1 text-xs font-bold text-emerald-700 ring-1 ring-inset ring-emerald-600/15">Active</span></td>
+        <td className="px-3 py-2 text-right"><button type="button" onClick={() => onRemove(membership)} className="text-xs font-bold text-red-600 hover:text-red-800">Remove</button></td>
       </tr>)}</tbody>
     </table>{memberships.length === 0 && empty("No project members found.")}</div>
     <Pagination {...paging} />
@@ -190,12 +248,12 @@ function RolesTab({ memberships, showCounts }: { memberships: ProjectMembership[
     <div className="overflow-x-auto"><table className="w-full min-w-[760px] border-collapse text-left">
       <thead><tr>{["Role", "Members", "View", "Add & edit", "Delete & manage members", "Scope"].map((heading) => <th key={heading} className={thClass}>{heading}</th>)}</tr></thead>
       <tbody>{permissions.map((item) => <tr key={item.role} className="border-t border-slate-100 hover:bg-slate-50">
-        <td className="px-4 py-3 text-sm font-semibold text-slate-800">{roleLabel[item.role]}</td>
-        <td className="px-4 py-3 text-sm text-slate-600">{showCounts ? memberships.filter((membership) => membership.role === item.role).length : "—"}</td>
-        <td className="px-4 py-3">{mark(item.view)}</td>
-        <td className="px-4 py-3">{mark(item.edit)}</td>
-        <td className="px-4 py-3">{mark(item.manage)}</td>
-        <td className="px-4 py-3 text-xs text-slate-600">{item.scope}</td>
+        <td className="px-3 py-2 text-sm font-semibold text-slate-800">{roleLabel[item.role]}</td>
+        <td className="px-3 py-2 text-sm text-slate-600">{showCounts ? memberships.filter((membership) => membership.role === item.role).length : "—"}</td>
+        <td className="px-3 py-2">{mark(item.view)}</td>
+        <td className="px-3 py-2">{mark(item.edit)}</td>
+        <td className="px-3 py-2">{mark(item.manage)}</td>
+        <td className="px-3 py-2 text-xs text-slate-600">{item.scope}</td>
       </tr>)}</tbody>
     </table></div>
   </>;

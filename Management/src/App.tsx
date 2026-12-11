@@ -12,14 +12,20 @@ export function App() {
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    void api.getPublicBranding().then(setBranding).catch(() => undefined);
+    const loadBranding = () => void api.getPublicBranding().then(setBranding).catch(() => undefined);
+    loadBranding();
+    window.addEventListener("branding-updated", loadBranding);
     void getSession()
       .catch(() => null)
       .then((user) => {
         setSession(user);
         setReady(true);
       });
-    return onSessionExpired(() => setSession(null));
+    const unsubscribe = onSessionExpired(() => setSession(null));
+    return () => {
+      window.removeEventListener("branding-updated", loadBranding);
+      unsubscribe();
+    };
   }, []);
 
   if (!ready) return <div className="flex min-h-screen flex-col items-center justify-center gap-3.5 bg-slate-100">

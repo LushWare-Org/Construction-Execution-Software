@@ -91,14 +91,6 @@ export function Navbar({
           {showProjects && (
             <div className="absolute right-0 top-13 z-40 min-w-72 rounded-lg border border-slate-200 bg-white p-2 text-slate-800 shadow-2xl">
               <p className="px-2 pb-2 pt-1 text-[9px] font-bold uppercase tracking-wider text-slate-400">Active project</p>
-              <button
-                type="button"
-                onClick={() => { onSelectProject(""); setShowProjects(false); }}
-                className="flex w-full items-center justify-between rounded-md px-3 py-2.5 text-left text-xs hover:bg-slate-50"
-              >
-                <span><strong className="block">{projectLabel}</strong><small className="mt-0.5 block text-[9px] text-slate-400">Current selection</small></span>
-                {(!selectedProjectId || !projects.length) && <Check size={15} className="text-blue-600" />}
-              </button>
               {projects.map((project) => (
                 <button
                   key={project.id}

@@ -15,6 +15,5 @@ COPY Services/shared/src/entities ./Services/shared/src/entities
 RUN pnpm --dir Management build
 
 FROM nginx:1.30-alpine
-RUN apk upgrade --no-cache
 COPY --from=frontend-build /app/Management/dist /usr/share/nginx/html
 COPY nginx/templates /etc/nginx/templates

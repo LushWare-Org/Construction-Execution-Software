@@ -5,11 +5,25 @@
 @theme {
   --font-sans: "DM Sans Variable", "Segoe UI", sans-serif;
   --font-display: "Manrope Variable", "DM Sans Variable", sans-serif;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1.125rem;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 0.875rem;
+  --text-base--line-height: 1.375rem;
+  --text-lg: 1rem;
+  --text-lg--line-height: 1.5rem;
+  --text-xl: 1.125rem;
+  --text-xl--line-height: 1.625rem;
+  --text-2xl: 1.25rem;
+  --text-2xl--line-height: 1.75rem;
+  --text-3xl: 1.5rem;
+  --text-3xl--line-height: 2rem;
 }
 
 @layer base {
   html { font-family: var(--font-sans); font-synthesis: none; text-rendering: optimizeLegibility; }
-  body { min-width: 320px; min-height: 100vh; margin: 0; background: #f1f5f9; }
+  body { min-width: 320px; min-height: 100vh; margin: 0; background: #f1f5f9; font-size: var(--text-base); line-height: var(--text-base--line-height); }
   button, input, select { font: inherit; }
   button { cursor: pointer; }
   button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid #7bb8ff; outline-offset: 2px; }

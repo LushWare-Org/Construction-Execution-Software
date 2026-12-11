@@ -45,7 +45,7 @@ function serialize(order: Prisma.WorkOrderGetPayload<{ select: typeof workOrderS
 }
 
 app.get("/projects/:projectId/work-orders", async (request, reply) => {
-  const context = await projectContext(request, reply);
+  const context = await projectContext(request, reply, "work_orders.view");
   if (!context) return;
   const parsed = workOrderListQuerySchema.safeParse(request.query);
   if (!parsed.success) return reply.code(400).send({ error: "Invalid work order list query" });
@@ -74,7 +74,7 @@ app.get("/projects/:projectId/work-orders", async (request, reply) => {
 });
 
 app.post("/projects/:projectId/work-orders", async (request, reply) => {
-  const context = await projectContext(request, reply, "write");
+  const context = await projectContext(request, reply, "work_orders.create");
   if (!context) return;
   const parsed = createWorkOrderSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "Invalid work order", details: z.flattenError(parsed.error) });
@@ -86,7 +86,7 @@ app.post("/projects/:projectId/work-orders", async (request, reply) => {
 });
 
 app.patch("/projects/:projectId/work-orders/:workOrderId", async (request, reply) => {
-  const context = await projectContext(request, reply, "write");
+  const context = await projectContext(request, reply, "work_orders.edit");
   if (!context) return;
   const params = workOrderIdSchema.safeParse(request.params);
   const parsed = updateWorkOrderSchema.safeParse(request.body);
@@ -106,7 +106,7 @@ app.patch("/projects/:projectId/work-orders/:workOrderId", async (request, reply
 });
 
 app.get("/projects/:projectId/work-orders/:workOrderId/events", async (request, reply) => {
-  const context = await projectContext(request, reply);
+  const context = await projectContext(request, reply, "work_orders.view");
   if (!context) return;
   const params = workOrderIdSchema.safeParse(request.params);
   if (!params.success) return reply.code(400).send({ error: "Invalid work order reference" });

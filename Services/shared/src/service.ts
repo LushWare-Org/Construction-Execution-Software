@@ -5,28 +5,30 @@ import { z } from "zod";
 import { createDb, type Db } from "./db.js";
 import { loadEnv } from "./env.js";
 import { INTERNAL_HEADERS, requireGateway } from "./internal-auth.js";
-import type { ProjectAccess } from "./entities/index.js";
+import { resolveProjectPermission, type PermissionKey, type ProjectAccess } from "./permissions.js";
 
 export const projectRoleSchema = z.enum(["owner", "manager", "contributor", "viewer"]);
 export type ProjectRole = z.infer<typeof projectRoleSchema>;
-
-const allowedRoles: Record<ProjectAccess, ReadonlySet<string>> = {
-  read: new Set(projectRoleSchema.options),
-  write: new Set(["owner", "manager", "contributor"]),
-  manage: new Set(["owner", "manager"])
-};
 
 export interface ProjectContext {
   projectId: string;
   userId: string;
   role: ProjectRole;
+  roleId: string | null;
+  permissions: string[];
+}
+
+export interface CompanyContext {
+  userId: string;
+  permissions: string[];
 }
 
 export interface Service {
   name: string;
   app: FastifyInstance;
   db: Db;
-  projectContext(request: FastifyRequest, reply: FastifyReply, access?: ProjectAccess): Promise<ProjectContext | null>;
+  projectContext(request: FastifyRequest, reply: FastifyReply, permission?: PermissionKey | ProjectAccess): Promise<ProjectContext | null>;
+  companyContext(request: FastifyRequest, reply: FastifyReply, permission: PermissionKey): Promise<CompanyContext | null>;
   start(): Promise<void>;
 }
 
@@ -79,18 +81,42 @@ export function createService(name: string, defaultPort: number): Service {
   });
   app.addHook("onClose", async () => { await db.$disconnect(); });
 
-  async function projectContext(request: FastifyRequest, reply: FastifyReply, access: ProjectAccess = "read") {
+  async function projectContext(request: FastifyRequest, reply: FastifyReply, permission: PermissionKey | ProjectAccess = "read") {
     const params = projectParamsSchema.safeParse(request.params);
     if (!params.success) { reply.code(400).send({ error: "Invalid project id" }); return null; }
     const userId = request.user?.id;
     if (!userId) { reply.code(401).send({ error: "Missing user context" }); return null; }
     const membership = await db.projectMembership.findUnique({
       where: { project_id_user_id: { project_id: params.data.projectId, user_id: userId } },
-      select: { role: true }
+      select: {
+        role: true,
+        role_id: true,
+        role_ref: { select: { permissions: { select: { permission: true } } } }
+      }
     });
     if (!membership) { reply.code(404).send({ error: "Project not found" }); return null; }
-    if (!allowedRoles[access].has(membership.role)) { reply.code(403).send({ error: "Insufficient project permissions" }); return null; }
-    return { projectId: params.data.projectId, userId, role: projectRoleSchema.parse(membership.role) };
+    const role = projectRoleSchema.parse(membership.role);
+    const permissions = membership.role_ref?.permissions.map(({ permission: value }) => value) ?? [];
+    if (!resolveProjectPermission(permission, permissions, role, membership.role_id === null)) {
+      reply.code(403).send({ error: "Insufficient project permissions" });
+      return null;
+    }
+    return { projectId: params.data.projectId, userId, role, roleId: membership.role_id, permissions };
+  }
+
+  async function companyContext(request: FastifyRequest, reply: FastifyReply, permission: PermissionKey) {
+    const userId = request.user?.id;
+    if (!userId) { reply.code(401).send({ error: "Missing user context" }); return null; }
+    const roles = await db.userRole.findMany({
+      where: { user_id: userId },
+      select: { role: { select: { permissions: { select: { permission: true } } } } }
+    });
+    const permissions = roles.flatMap(({ role }) => role.permissions.map(({ permission: value }) => value));
+    if (!permissions.includes(permission)) {
+      reply.code(403).send({ error: "Insufficient company permissions" });
+      return null;
+    }
+    return { userId, permissions };
   }
 
   async function start() {
@@ -113,5 +139,5 @@ export function createService(name: string, defaultPort: number): Service {
     }
   }
 
-  return { name, app, db, projectContext, start };
+  return { name, app, db, projectContext, companyContext, start };
 }

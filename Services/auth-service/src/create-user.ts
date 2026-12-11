@@ -85,6 +85,15 @@ try {
       ...(input.data.name ? { full_name: input.data.name } : {})
     }
   });
+  if (input.data.role === "admin") {
+    const companyAdminRole = await db.role.findUnique({ where: { key: "company_admin" }, select: { id: true } });
+    if (!companyAdminRole) throw new Error("Missing seeded company_admin role");
+    await db.userRole.upsert({
+      where: { user_id_role_id: { user_id: user.id, role_id: companyAdminRole.id } },
+      create: { user_id: user.id, role_id: companyAdminRole.id },
+      update: {}
+    });
+  }
   console.log(`Saved user ${user.email} (${user.role}), id ${user.id}`);
 } finally {
   await db.$disconnect();

@@ -33,7 +33,7 @@ export function requireGateway(app: FastifyInstance, internalToken: string): voi
   app.decorateRequest("user", null);
 
   app.addHook("onRequest", async (request, reply) => {
-    if (request.routeOptions.url === "/health") return;
+    if (request.routeOptions.url === "/health" || request.routeOptions.url?.startsWith("/public/")) return;
 
     const token = headerValue(request.headers[INTERNAL_HEADERS.token]);
     if (!token || !safeEqual(token, internalToken)) {

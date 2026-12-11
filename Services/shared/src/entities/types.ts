@@ -1,7 +1,7 @@
 export type FieldType = "text" | "longtext" | "number" | "money" | "date" | "select" | "ref";
 export type StatusTone = "green" | "amber" | "red" | "blue" | "slate";
 export type ServiceName = "projects" | "field" | "resources" | "cost";
-export type ProjectAccess = "read" | "write" | "manage";
+export type LegacyProjectAccess = "read" | "write" | "manage";
 
 export interface EntityField {
   key: string;
@@ -9,6 +9,7 @@ export interface EntityField {
   type: FieldType;
   required?: boolean;
   options?: readonly string[];
+  lookup?: string;
   ref?: string;
   max?: number;
   total?: boolean;
@@ -31,8 +32,9 @@ export interface EntityDefinition {
   secondaryKey?: string;
   statuses: readonly EntityStatus[];
   fields: readonly EntityField[];
-  deleteAccess?: ProjectAccess;
+  deleteAccess?: LegacyProjectAccess;
   dateOrder?: readonly [string, string];
+  numbering?: { key: string; field: string };
 }
 
 export const status = (value: string, tone: StatusTone): EntityStatus => ({ value, tone });

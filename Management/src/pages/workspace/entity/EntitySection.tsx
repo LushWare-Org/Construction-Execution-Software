@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Database, Pencil, Trash2 } from "lucide-react";
 import { ENTITIES, type EntityDefinition, type EntityKey } from "@cems/entities";
 import { entityApi, type EntityInput, type EntityRecord } from "../../../lib/api";
+import { cache } from "../../../lib/cache";
 import { MetricCompact, Pagination, Panel, SearchToolbar, usePage } from "../modules/components";
 import { fieldOf, formatValue, isNumeric, moneyFormat, numberFormat, recordLabel, StatusPill, type RefRows } from "./format";
 import { RecordForm } from "./RecordForm";
@@ -10,6 +11,12 @@ export interface SectionConfig {
   entity: EntityKey;
   columns: string[];
   totals?: string[];
+}
+
+interface CachedSection {
+  rows: EntityRecord[];
+  nextCursor: string | null;
+  refs: RefRows;
 }
 
 export function EntitySection({ config, projectId, editing, onEdit }: {
@@ -21,45 +28,71 @@ export function EntitySection({ config, projectId, editing, onEdit }: {
   const entityKey = config.entity;
   const definition: EntityDefinition = ENTITIES[entityKey];
   const api = useMemo(() => entityApi(entityKey), [entityKey]);
-  const [rows, setRows] = useState<EntityRecord[]>([]);
-  const [refs, setRefs] = useState<RefRows>({});
-  const [loading, setLoading] = useState(true);
+  const [initial] = useState(() => cache.get<CachedSection>(`entity:${entityKey}:${projectId}:|`));
+  const [rows, setRows] = useState<EntityRecord[]>(initial?.rows ?? []);
+  const [refs, setRefs] = useState<RefRows>(initial?.refs ?? {});
+  const [loading, setLoading] = useState(!initial);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(initial?.nextCursor ?? null);
 
   const columns = config.columns.map((name) => fieldOf(entityKey, name));
   const totalFields = (config.totals ?? []).map((name) => fieldOf(entityKey, name));
   const refKeys = useMemo(() => [...new Set(definition.fields.filter((field) => field.type === "ref").map((field) => field.ref as EntityKey))], [definition]);
 
+  const cachePrefix = `entity:${entityKey}:${projectId}:`;
+  const cacheKey = `${cachePrefix}${search}|${statusFilter}`;
+
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    setRows([]);
-    setNextCursor(null);
-    Promise.all([
-      api.list(projectId, { limit: 50, q: search || undefined, filters: statusFilter ? { status: statusFilter } : undefined }),
-      ...refKeys.map((key) => entityApi(key).list(projectId, { limit: 100 }))
-    ])
-      .then(([data, ...refData]) => {
-        if (cancelled) return;
-        setRows(data.items);
-        setNextCursor(data.next_cursor);
-        setRefs(Object.fromEntries(refKeys.map((key, index) => [key, refData[index].items])));
-      })
-      .catch((reason: Error) => { if (!cancelled) setError(reason.message); })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, [api, projectId, refKeys, search, statusFilter]);
+    const cached = cache.get<CachedSection>(cacheKey);
+    if (cached) {
+      setRows(cached.rows);
+      setNextCursor(cached.nextCursor);
+      setRefs(cached.refs);
+      setLoading(false);
+    }
+    const timer = window.setTimeout(() => {
+      Promise.all([
+        api.list(projectId, { limit: 50, q: search || undefined, filters: statusFilter ? { status: statusFilter } : undefined }),
+        ...refKeys.map((key) => entityApi(key).list(projectId, { limit: 100 }))
+      ])
+        .then(([data, ...refData]) => {
+          if (cancelled) return;
+          const nextRefs = Object.fromEntries(refKeys.map((key, index) => [key, refData[index].items]));
+          setRows(data.items);
+          setNextCursor(data.next_cursor);
+          setRefs(nextRefs);
+          setError(null);
+          cache.set<CachedSection>(cacheKey, { rows: data.items, nextCursor: data.next_cursor, refs: nextRefs });
+        })
+        .catch((reason: Error) => { if (!cancelled) setError(reason.message); })
+        .finally(() => { if (!cancelled) setLoading(false); });
+    }, cached || (!search && !statusFilter) ? 0 : 300);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [api, projectId, refKeys, search, statusFilter, cacheKey]);
+
+  function changeRows(update: (current: EntityRecord[]) => EntityRecord[]) {
+    setRows((current) => {
+      const next = update(current);
+      cache.dropPrefix(cachePrefix);
+      cache.set<CachedSection>(cacheKey, { rows: next, nextCursor, refs });
+      return next;
+    });
+  }
 
   async function loadMore() {
     if (!nextCursor || loadingMore) return;
     setLoadingMore(true);
     try {
       const page = await api.list(projectId, { limit: 50, cursor: nextCursor, q: search || undefined, filters: statusFilter ? { status: statusFilter } : undefined });
-      setRows((current) => [...current, ...page.items]);
+      setRows((current) => {
+        const next = [...current, ...page.items];
+        cache.set<CachedSection>(cacheKey, { rows: next, nextCursor: page.next_cursor, refs });
+        return next;
+      });
       setNextCursor(page.next_cursor);
       setError(null);
     } catch (reason) { setError((reason as Error).message); }
@@ -71,7 +104,7 @@ export function EntitySection({ config, projectId, editing, onEdit }: {
   async function save(input: EntityInput) {
     if (!editing) return;
     const saved = editing === "new" ? await api.create(projectId, input) : await api.update(projectId, editing.id, input);
-    setRows((current) => editing === "new" ? [saved, ...current] : current.map((row) => row.id === saved.id ? saved : row));
+    changeRows((current) => editing === "new" ? [saved, ...current] : current.map((row) => row.id === saved.id ? saved : row));
     onEdit(null);
   }
 
@@ -79,7 +112,7 @@ export function EntitySection({ config, projectId, editing, onEdit }: {
     if (!window.confirm(`Delete "${recordLabel(entityKey, row, refs)}"?`)) return;
     try {
       await api.remove(projectId, row.id);
-      setRows((current) => current.filter((item) => item.id !== row.id));
+      changeRows((current) => current.filter((item) => item.id !== row.id));
       setError(null);
     } catch (reason) { setError((reason as Error).message); }
   }
@@ -94,7 +127,7 @@ export function EntitySection({ config, projectId, editing, onEdit }: {
     <Panel title={definition.title} icon={Database}>
       <div className="flex flex-wrap items-center gap-2 p-3">
         <SearchToolbar value={search} onChange={setSearch} placeholder={`Search ${definition.title.toLowerCase()}`} />
-        <select aria-label="Filter by status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} className="h-11 rounded border border-slate-200 bg-white px-2 text-sm text-slate-600">
+        <select aria-label="Filter by status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} className="h-9 rounded border border-slate-200 bg-white px-2 text-sm text-slate-600">
           <option value="">All statuses</option>
           {definition.statuses.map((status) => <option key={status.value} value={status.value}>{status.value} ({rows.filter((row) => row.status === status.value).length})</option>)}
         </select>
@@ -102,19 +135,19 @@ export function EntitySection({ config, projectId, editing, onEdit }: {
       {loading ? <p className="p-8 text-center text-xs text-slate-500">Loading records…</p> : <div className="overflow-x-auto">
         <table className="w-full min-w-[760px] border-collapse text-left">
           <thead><tr>
-            <th className="bg-slate-50 px-4 py-3 text-xs font-bold uppercase tracking-wide text-slate-500">{fieldOf(entityKey, definition.labelKey).label}</th>
-            {columns.map((field) => <th key={field.key} className={`whitespace-nowrap bg-slate-50 px-4 py-3 text-xs font-bold uppercase tracking-wide text-slate-500 ${isNumeric(field) ? "text-right" : ""}`}>{field.label}</th>)}
-            <th className="bg-slate-50 px-4 py-3 text-xs font-bold uppercase tracking-wide text-slate-500">Status</th>
+            <th className="bg-slate-50 px-3 py-2 text-xs font-bold uppercase tracking-wide text-slate-500">{fieldOf(entityKey, definition.labelKey).label}</th>
+            {columns.map((field) => <th key={field.key} className={`whitespace-nowrap bg-slate-50 px-3 py-2 text-xs font-bold uppercase tracking-wide text-slate-500 ${isNumeric(field) ? "text-right" : ""}`}>{field.label}</th>)}
+            <th className="bg-slate-50 px-3 py-2 text-xs font-bold uppercase tracking-wide text-slate-500">Status</th>
             <th className="bg-slate-50" />
           </tr></thead>
           <tbody>{pageRows.map((row) => {
             const label = recordLabel(entityKey, row, refs);
             const secondary = definition.secondaryKey ? row[definition.secondaryKey] : null;
             return <tr key={row.id} className="border-t border-slate-100 hover:bg-slate-50">
-              <td className="min-w-52 px-4 py-3 text-sm"><strong className="block text-slate-800">{label}</strong>{secondary && <span className="mt-0.5 block text-xs text-slate-500">{secondary}</span>}</td>
-              {columns.map((field) => <td key={field.key} className={`whitespace-nowrap px-4 py-3 text-sm text-slate-600 ${isNumeric(field) ? "text-right" : ""}`}>{formatValue(field, row[field.key], refs)}</td>)}
-              <td className="px-4 py-3"><StatusPill definition={definition} status={row.status} /></td>
-              <td className="whitespace-nowrap px-2 py-3 text-right">
+              <td className="min-w-52 px-3 py-2 text-sm"><strong className="block text-slate-800">{label}</strong>{secondary && <span className="mt-0.5 block text-xs text-slate-500">{secondary}</span>}</td>
+              {columns.map((field) => <td key={field.key} className={`whitespace-nowrap px-3 py-2 text-sm text-slate-600 ${isNumeric(field) ? "text-right" : ""}`}>{formatValue(field, row[field.key], refs)}</td>)}
+              <td className="px-3 py-2"><StatusPill definition={definition} status={row.status} /></td>
+              <td className="whitespace-nowrap px-2 py-1.5 text-right">
                 <button type="button" aria-label={`Edit ${label}`} onClick={() => onEdit(row)} className="inline-grid size-8 place-items-center rounded text-slate-500 hover:bg-slate-100 hover:text-blue-700"><Pencil size={15} /></button>
                 <button type="button" aria-label={`Delete ${label}`} onClick={() => void remove(row)} className="inline-grid size-8 place-items-center rounded text-red-600 hover:bg-red-50"><Trash2 size={15} /></button>
               </td>

@@ -31,9 +31,46 @@ model User {
 
   refresh_tokens RefreshToken[]
   memberships    ProjectMembership[]
+  user_roles     UserRole[]
   audit_events   AuditEvent[]
 
   @@map("users")
+}
+
+model Role {
+  id         String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  key        String           @unique
+  name       String
+  scope      String
+  system     Boolean          @default(false)
+  created_at DateTime         @default(now()) @db.Timestamptz(6)
+  updated_at DateTime         @default(now()) @db.Timestamptz(6)
+  permissions RolePermission[]
+  user_roles UserRole[]
+  memberships ProjectMembership[]
+
+  @@map("roles")
+}
+
+model RolePermission {
+  role_id    String @db.Uuid
+  permission String
+  role       Role   @relation(fields: [role_id], references: [id], onDelete: Cascade)
+
+  @@id([role_id, permission])
+  @@map("role_permissions")
+}
+
+model UserRole {
+  user_id    String   @db.Uuid
+  role_id    String   @db.Uuid
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+  user       User     @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  role       Role     @relation(fields: [role_id], references: [id], onDelete: Cascade)
+
+  @@id([user_id, role_id])
+  @@index([role_id])
+  @@map("user_roles")
 }
 
 model RefreshToken {
@@ -65,9 +102,13 @@ model Project {
 
   memberships  ProjectMembership[]
   work_orders  WorkOrder[]
-  settings     ProjectSettings?
-  cost_items   CostItem[]
-  audit_events AuditEvent[]
+  settings                  ProjectSettings?
+  cost_items                CostItem[]
+  audit_events              AuditEvent[]
+  phases                    Phase[]
+  locations                 Location[]
+  wbs_nodes                 WbsNode[]
+  resource_assignments      ProjectResourceAssignment[]
 
   @@map("projects")
 }
@@ -77,10 +118,12 @@ model ProjectMembership {
   project_id String   @db.Uuid
   user_id    String   @db.Uuid
   role       String   @default("owner")
+  role_id    String?  @db.Uuid
   created_at DateTime @default(now()) @db.Timestamptz(6)
 
   project Project @relation(fields: [project_id], references: [id], onDelete: Cascade)
   user    User    @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  role_ref Role?    @relation(fields: [role_id], references: [id], onDelete: Restrict)
 
   @@unique([project_id, user_id])
   @@map("project_memberships")
@@ -161,6 +204,297 @@ model ProjectSettings {
   project Project @relation(fields: [project_id], references: [id], onDelete: Cascade)
 
   @@map("project_settings")
+}
+
+model CompanySetting {
+  singleton          Boolean  @id @default(true)
+  name               String
+  logo_attachment_id String?  @db.Uuid
+  currency           String   @default("USD")
+  timezone           String   @default("UTC")
+  week_start         String   @default("Monday")
+  report_header      String   @default("")
+  updated_by         String?  @db.Uuid
+  created_at         DateTime @default(now()) @db.Timestamptz(6)
+  updated_at         DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("company_settings")
+}
+
+model LookupList {
+  id         String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  key        String       @unique
+  name       String
+  system     Boolean      @default(false)
+  created_at DateTime     @default(now()) @db.Timestamptz(6)
+  updated_at DateTime     @default(now()) @db.Timestamptz(6)
+  items      LookupItem[]
+
+  @@map("lookup_lists")
+}
+
+model LookupItem {
+  id         String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  list_id    String     @db.Uuid
+  value      String
+  label      String
+  sort       Int        @default(0)
+  active     Boolean    @default(true)
+  created_at DateTime   @default(now()) @db.Timestamptz(6)
+  updated_at DateTime   @default(now()) @db.Timestamptz(6)
+  list       LookupList @relation(fields: [list_id], references: [id], onDelete: Cascade)
+
+  @@unique([list_id, value])
+  @@index([list_id, active, sort, label])
+  @@map("lookup_items")
+}
+
+model NumberingSequence {
+  key          String   @id
+  name         String
+  pattern      String
+  next_value   BigInt   @default(1)
+  reset_policy String   @default("never")
+  reset_year   Int?
+  updated_at   DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("numbering_sequences")
+}
+
+model Unit {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code       String   @unique
+  name       String
+  active     Boolean  @default(true)
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+  updated_at DateTime @default(now()) @db.Timestamptz(6)
+  materials  Material[]
+
+  @@map("units")
+}
+
+model CostCode {
+  id               String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  parent_id        String?    @db.Uuid
+  code             String     @unique
+  name             String
+  default_category String?
+  path             Unsupported("ltree")
+  created_at       DateTime   @default(now()) @db.Timestamptz(6)
+  updated_at       DateTime   @default(now()) @db.Timestamptz(6)
+  parent           CostCode?  @relation("CostCodeTree", fields: [parent_id], references: [id], onDelete: Restrict)
+  children         CostCode[] @relation("CostCodeTree")
+
+  @@index([path], type: Gist)
+  @@map("cost_codes")
+}
+
+model Phase {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  project_id  String    @db.Uuid
+  name        String
+  sort        Int       @default(0)
+  start_date  DateTime? @db.Date
+  finish_date DateTime? @db.Date
+  created_at  DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at  DateTime  @default(now()) @db.Timestamptz(6)
+  project     Project   @relation(fields: [project_id], references: [id], onDelete: Cascade)
+
+  @@unique([project_id, name])
+  @@map("phases")
+}
+
+model Location {
+  id         String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  project_id String     @db.Uuid
+  parent_id  String?    @db.Uuid
+  code       String
+  name       String
+  type       String
+  path       Unsupported("ltree")
+  created_at DateTime   @default(now()) @db.Timestamptz(6)
+  updated_at DateTime   @default(now()) @db.Timestamptz(6)
+  project    Project    @relation(fields: [project_id], references: [id], onDelete: Cascade)
+  parent     Location?  @relation("LocationTree", fields: [project_id, parent_id], references: [project_id, id], onDelete: Restrict)
+  children   Location[] @relation("LocationTree")
+  wbs_nodes  WbsNode[]
+
+  @@unique([project_id, code])
+  @@unique([project_id, id])
+  @@index([path], type: Gist)
+  @@map("locations")
+}
+
+model WbsNode {
+  id                  String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  project_id          String    @db.Uuid
+  parent_id           String?   @db.Uuid
+  location_id         String?   @db.Uuid
+  responsible_user_id String?   @db.Uuid
+  code                String
+  name                String
+  type                String
+  path                Unsupported("ltree")
+  planned_start       DateTime? @db.Date
+  planned_finish      DateTime? @db.Date
+  status              String    @default("Not started")
+  created_at          DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at          DateTime  @default(now()) @db.Timestamptz(6)
+  project             Project   @relation(fields: [project_id], references: [id], onDelete: Cascade)
+  parent              WbsNode? @relation("WbsTree", fields: [project_id, parent_id], references: [project_id, id], onDelete: Restrict)
+  children            WbsNode[] @relation("WbsTree")
+  location            Location? @relation(fields: [project_id, location_id], references: [project_id, id], onDelete: Restrict)
+
+  @@unique([project_id, code])
+  @@unique([project_id, id])
+  @@index([path], type: Gist)
+  @@map("wbs_nodes")
+}
+
+model Trade {
+  id         String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code       String          @unique
+  name       String
+  active     Boolean         @default(true)
+  created_at DateTime        @default(now()) @db.Timestamptz(6)
+  updated_at DateTime        @default(now()) @db.Timestamptz(6)
+  workers    CompanyWorker[]
+  crews      CompanyCrew[]
+  subcontractors Subcontractor[]
+
+  @@map("trades")
+}
+
+model CompanyWorker {
+  id              String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  employee_no     String               @unique
+  name            String
+  trade_id        String?              @db.Uuid
+  employment_type String
+  active          Boolean              @default(true)
+  created_at      DateTime             @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime             @default(now()) @db.Timestamptz(6)
+  trade           Trade?               @relation(fields: [trade_id], references: [id], onDelete: Restrict)
+  certifications  WorkerCertification[]
+  crew_members    CrewMember[]
+
+  @@map("company_workers")
+}
+
+model WorkerCertification {
+  id         String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  worker_id  String        @db.Uuid
+  type       String
+  number     String
+  expires_on DateTime?     @db.Date
+  created_at DateTime      @default(now()) @db.Timestamptz(6)
+  updated_at DateTime      @default(now()) @db.Timestamptz(6)
+  worker     CompanyWorker @relation(fields: [worker_id], references: [id], onDelete: Cascade)
+
+  @@unique([worker_id, type, number])
+  @@map("worker_certifications")
+}
+
+model CompanyCrew {
+  id                 String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code               String       @unique
+  name               String
+  trade_id           String?      @db.Uuid
+  supervisor_user_id String?      @db.Uuid
+  active             Boolean      @default(true)
+  created_at         DateTime     @default(now()) @db.Timestamptz(6)
+  updated_at         DateTime     @default(now()) @db.Timestamptz(6)
+  trade              Trade?       @relation(fields: [trade_id], references: [id], onDelete: Restrict)
+  members            CrewMember[]
+
+  @@map("company_crews")
+}
+
+model CrewMember {
+  crew_id   String        @db.Uuid
+  worker_id String        @db.Uuid
+  role      String        @default("Member")
+  crew      CompanyCrew   @relation(fields: [crew_id], references: [id], onDelete: Cascade)
+  worker    CompanyWorker @relation(fields: [worker_id], references: [id], onDelete: Cascade)
+
+  @@id([crew_id, worker_id])
+  @@map("crew_members")
+}
+
+model CompanySupplier {
+  id           String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code         String            @unique
+  name         String
+  category     String
+  contact_name String?
+  phone        String?
+  email        String?
+  active       Boolean           @default(true)
+  created_at   DateTime          @default(now()) @db.Timestamptz(6)
+  updated_at   DateTime          @default(now()) @db.Timestamptz(6)
+  equipment    CompanyEquipment[]
+
+  @@map("company_suppliers")
+}
+
+model CompanyEquipment {
+  id         String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  asset_tag  String          @unique
+  name       String
+  class      String
+  ownership  String
+  supplier_id String?         @db.Uuid
+  active     Boolean         @default(true)
+  created_at DateTime        @default(now()) @db.Timestamptz(6)
+  updated_at DateTime        @default(now()) @db.Timestamptz(6)
+  supplier   CompanySupplier? @relation(fields: [supplier_id], references: [id], onDelete: Restrict)
+
+  @@map("company_equipment")
+}
+
+model Subcontractor {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code       String   @unique
+  name       String
+  trade_id   String?  @db.Uuid
+  active     Boolean  @default(true)
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+  updated_at DateTime @default(now()) @db.Timestamptz(6)
+  trade      Trade?   @relation(fields: [trade_id], references: [id], onDelete: Restrict)
+
+  @@map("subcontractors")
+}
+
+model Material {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code       String   @unique
+  name       String
+  unit_id    String?  @db.Uuid
+  stocked    Boolean  @default(false)
+  category   String
+  active     Boolean  @default(true)
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+  updated_at DateTime @default(now()) @db.Timestamptz(6)
+  unit       Unit?    @relation(fields: [unit_id], references: [id], onDelete: Restrict)
+
+  @@map("materials")
+}
+
+model ProjectResourceAssignment {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  project_id    String   @db.Uuid
+  resource_type String
+  resource_id   String   @db.Uuid
+  from_date     DateTime? @db.Date
+  to_date       DateTime? @db.Date
+  active        Boolean  @default(true)
+  created_at    DateTime @default(now()) @db.Timestamptz(6)
+  updated_at    DateTime @default(now()) @db.Timestamptz(6)
+  project       Project  @relation(fields: [project_id], references: [id], onDelete: Cascade)
+
+  @@unique([project_id, resource_type, resource_id])
+  @@index([project_id, resource_type, active])
+  @@map("project_resource_assignments")
 }
 
 model AuditEvent {

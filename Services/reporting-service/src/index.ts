@@ -4,7 +4,7 @@ const service = createService("reporting", 4005);
 const { app, db, projectContext } = service;
 
 app.get("/projects/:projectId/summary", async (request, reply) => {
-  const context = await projectContext(request, reply);
+  const context = await projectContext(request, reply, "projects.view");
   if (!context) return;
 
   const [summaries, orders] = await Promise.all([

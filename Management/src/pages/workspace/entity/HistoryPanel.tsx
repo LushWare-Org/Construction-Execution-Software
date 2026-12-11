@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { History } from "lucide-react";
 import { ENTITIES, type EntityDefinition, type EntityKey } from "@cems/entities";
 import { listHistory, type HistoryEvent } from "../../../lib/api";
+import { cache } from "../../../lib/cache";
 import { Pagination, Panel, usePage } from "../modules/components";
 import { formatValue } from "./format";
 
@@ -18,23 +19,29 @@ function describe(definition: EntityDefinition, event: HistoryEvent) {
 }
 
 export function HistoryPanel({ entityKeys, projectId }: { entityKeys: EntityKey[]; projectId: string }) {
-  const [events, setEvents] = useState<TypedEvent[] | null>(null);
+  const keysId = entityKeys.join(",");
+  const cacheKey = `history:${projectId}:${keysId}`;
+  const [events, setEvents] = useState<TypedEvent[] | null>(() => cache.get<TypedEvent[]>(cacheKey) ?? null);
   const [error, setError] = useState<string | null>(null);
   const [typeFilter, setTypeFilter] = useState("");
   const shown = (events ?? []).filter((event) => !typeFilter || event.entityKey === typeFilter);
   const { rows, ...paging } = usePage(shown, typeFilter);
-  const keysId = entityKeys.join(",");
 
   useEffect(() => {
     let cancelled = false;
-    setEvents(null); setError(null);
+    setEvents(cache.get<TypedEvent[]>(cacheKey) ?? null); setError(null);
     const keys = keysId.split(",") as EntityKey[];
     Promise.all(keys.map((key) => listHistory(ENTITIES[key].service, projectId, { entity: key, limit: 200 })
       .then((data) => data.map((event) => ({ ...event, entityKey: key })))))
-      .then((lists) => { if (!cancelled) setEvents(lists.flat().sort((a, b) => b.created_at.localeCompare(a.created_at))); })
+      .then((lists) => {
+        if (cancelled) return;
+        const next = lists.flat().sort((a, b) => b.created_at.localeCompare(a.created_at));
+        cache.set(cacheKey, next);
+        setEvents(next);
+      })
       .catch((reason: Error) => { if (!cancelled) setError(reason.message); });
     return () => { cancelled = true; };
-  }, [keysId, projectId]);
+  }, [keysId, projectId, cacheKey]);
 
   return <Panel title="Change history" icon={History}>
     {entityKeys.length > 1 && <div className="p-3">
@@ -43,11 +50,11 @@ export function HistoryPanel({ entityKeys, projectId }: { entityKeys: EntityKey[
         {entityKeys.map((key) => <option key={key} value={key}>{ENTITIES[key].title}</option>)}
       </select>
     </div>}
-    {error && <p role="alert" className="px-4 py-3 text-xs text-red-700">{error}</p>}
+    {error && <p role="alert" className="px-3 py-2 text-xs text-red-700">{error}</p>}
     <ul className="divide-y divide-slate-100 border-t border-slate-100">
       {rows.map((event) => {
         const definition: EntityDefinition = ENTITIES[event.entityKey];
-        return <li key={event.id} className="grid gap-1 px-4 py-3 text-sm sm:grid-cols-[170px_140px_180px_minmax(0,1fr)] sm:gap-4">
+        return <li key={event.id} className="grid gap-1 px-3 py-2 text-sm sm:grid-cols-[170px_140px_180px_minmax(0,1fr)] sm:gap-4">
           <time className="text-xs text-slate-500">{new Date(event.created_at).toLocaleString()}</time>
           <span className="truncate text-xs font-bold text-blue-700">{definition.title}</span>
           <span className="truncate text-xs font-semibold text-slate-700">{event.actor.full_name || event.actor.email}</span>

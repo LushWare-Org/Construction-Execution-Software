@@ -2,6 +2,7 @@
  * Talks to the CEMS auth-service. The session lives in httpOnly cookies set by the
  * server, so this file never sees or stores a token: it only asks the server.
  */
+import { cache } from "./cache";
 export interface AuthUser {
   id: string;
   email: string;
@@ -66,6 +67,7 @@ export async function login(email: string, password: string): Promise<AuthUser> 
 }
 
 export async function logout(): Promise<void> {
+  cache.clear();
   await authFetch("/logout", { method: "POST", body: "{}" });
 }
 
