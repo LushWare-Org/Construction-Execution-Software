@@ -758,6 +758,7 @@ model ScheduleActivity {
   title            String
   description      String   @default("")
   wbs_package_id   String?  @db.Uuid
+  wbs_node_id      String?  @db.Uuid
   start_date       DateTime @db.Date
   finish_date      DateTime @db.Date
   percent_complete Decimal? @db.Decimal(5, 2)

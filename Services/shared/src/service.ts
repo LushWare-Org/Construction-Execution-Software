@@ -3,6 +3,7 @@ import helmet from "@fastify/helmet";
 import Fastify, { LogController, type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import { createDb, type Db } from "./db.js";
+import { Prisma } from "./generated/prisma/client.js";
 import { loadEnv } from "./env.js";
 import { INTERNAL_HEADERS, requireGateway } from "./internal-auth.js";
 import { resolveProjectPermission, type PermissionKey, type ProjectAccess } from "./permissions.js";
@@ -16,6 +17,7 @@ export interface ProjectContext {
   role: ProjectRole;
   roleId: string | null;
   permissions: string[];
+  companyAdmin: boolean;
 }
 
 export interface CompanyContext {
@@ -29,6 +31,7 @@ export interface Service {
   db: Db;
   projectContext(request: FastifyRequest, reply: FastifyReply, permission?: PermissionKey | ProjectAccess): Promise<ProjectContext | null>;
   companyContext(request: FastifyRequest, reply: FastifyReply, permission: PermissionKey): Promise<CompanyContext | null>;
+  isCompanyAdmin(userId: string): Promise<boolean>;
   start(): Promise<void>;
 }
 
@@ -86,6 +89,11 @@ export function createService(name: string, defaultPort: number): Service {
     if (!params.success) { reply.code(400).send({ error: "Invalid project id" }); return null; }
     const userId = request.user?.id;
     if (!userId) { reply.code(401).send({ error: "Missing user context" }); return null; }
+    if (await isCompanyAdmin(userId)) {
+      const project = await db.project.findUnique({ where: { id: params.data.projectId }, select: { id: true } });
+      if (!project) { reply.code(404).send({ error: "Project not found" }); return null; }
+      return { projectId: project.id, userId, role: "owner" as const, roleId: null, permissions: [], companyAdmin: true };
+    }
     const membership = await db.projectMembership.findUnique({
       where: { project_id_user_id: { project_id: params.data.projectId, user_id: userId } },
       select: {
@@ -101,7 +109,17 @@ export function createService(name: string, defaultPort: number): Service {
       reply.code(403).send({ error: "Insufficient project permissions" });
       return null;
     }
-    return { projectId: params.data.projectId, userId, role, roleId: membership.role_id, permissions };
+    return { projectId: params.data.projectId, userId, role, roleId: membership.role_id, permissions, companyAdmin: false };
+  }
+
+  async function isCompanyAdmin(userId: string) {
+    const rows = await db.$queryRaw<Array<{ admin: boolean }>>(Prisma.sql`
+      select exists (
+        select 1 from public.user_roles user_role join public.roles role on role.id = user_role.role_id
+        where user_role.user_id = ${userId}::uuid and role.key = 'company_admin'
+      ) as admin
+    `);
+    return rows[0]?.admin === true;
   }
 
   async function companyContext(request: FastifyRequest, reply: FastifyReply, permission: PermissionKey) {
@@ -139,5 +157,5 @@ export function createService(name: string, defaultPort: number): Service {
     }
   }
 
-  return { name, app, db, projectContext, companyContext, start };
+  return { name, app, db, projectContext, companyContext, isCompanyAdmin, start };
 }

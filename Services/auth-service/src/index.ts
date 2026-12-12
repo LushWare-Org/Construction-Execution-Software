@@ -292,8 +292,14 @@ const companyUserCreateSchema = z.object({
   email: z.string().trim().toLowerCase().max(320).pipe(z.email()),
   full_name: z.string().trim().max(200),
   password: z.string().min(MIN_PASSWORD_LENGTH).max(MAX_PASSWORD_LENGTH),
-  role_key: z.string().trim().min(1).max(100).default("member")
-});
+  role_key: z.string().trim().min(1).max(100).default("member"),
+  project_id: z.uuid().optional(),
+  project_role_key: z.string().trim().min(1).max(100).optional()
+}).refine((value) => !value.project_id || value.project_role_key, "Choose a job role for the project");
+const companyUserInclude = {
+  user_roles: { include: { role: { select: { id: true, key: true, name: true, scope: true } } } },
+  memberships: { orderBy: { created_at: "asc" }, select: { project_id: true, project: { select: { name: true } }, role_ref: { select: { key: true, name: true } } } }
+} as const;
 const companyUserUpdateSchema = z.object({
   full_name: z.string().trim().max(200).optional(),
   is_active: z.boolean().optional(),
@@ -316,6 +322,7 @@ function publicCompanyUser(user: {
   created_at: Date;
   updated_at: Date;
   user_roles: Array<{ role: { id: string; key: string; name: string; scope: string } }>;
+  memberships: Array<{ project_id: string; project: { name: string }; role_ref: { key: string; name: string } | null }>;
 }) {
   return {
     id: user.id,
@@ -328,7 +335,13 @@ function publicCompanyUser(user: {
     last_login_at: user.last_login_at,
     created_at: user.created_at,
     updated_at: user.updated_at,
-    company_roles: user.user_roles.filter(({ role }) => role.scope === "company").map(({ role }) => ({ id: role.id, key: role.key, name: role.name }))
+    company_roles: user.user_roles.filter(({ role }) => role.scope === "company").map(({ role }) => ({ id: role.id, key: role.key, name: role.name })),
+    projects: user.memberships.map((membership) => ({
+      project_id: membership.project_id,
+      project_name: membership.project.name,
+      role_key: membership.role_ref?.key ?? null,
+      role_name: membership.role_ref?.name ?? null
+    }))
   };
 }
 
@@ -345,7 +358,7 @@ app.get("/admin/users", async (request, reply) => {
   if (!await requireCompanyAdmin(request, reply)) return;
   const users = await db.user.findMany({
     orderBy: [{ full_name: "asc" }, { email: "asc" }],
-    include: { user_roles: { include: { role: { select: { id: true, key: true, name: true, scope: true } } } } }
+    include: companyUserInclude
   });
   return users.map(publicCompanyUser);
 });
@@ -362,6 +375,14 @@ app.post("/admin/users", async (request, reply) => {
   if (roleKey !== "member" && (!role || role.scope !== "company")) {
     return reply.code(400).send({ error: "Invalid company role" });
   }
+  const projectRole = parsed.data.project_role_key
+    ? await db.role.findUnique({ where: { key: parsed.data.project_role_key }, select: { id: true, key: true, scope: true } })
+    : null;
+  if (parsed.data.project_id) {
+    if (!projectRole || projectRole.scope !== "project") return reply.code(400).send({ error: "Invalid job role" });
+    const project = await db.project.findUnique({ where: { id: parsed.data.project_id }, select: { id: true } });
+    if (!project) return reply.code(400).send({ error: "Project not found" });
+  }
 
   const passwordHash = await hashPassword(parsed.data.password);
   const user = await db.$transaction(async (tx) => {
@@ -374,19 +395,27 @@ app.post("/admin/users", async (request, reply) => {
       }
     });
     if (role) await tx.userRole.create({ data: { user_id: created.id, role_id: role.id } });
+    if (parsed.data.project_id && projectRole) {
+      const legacy = projectRole.key === "project_manager" ? "manager" : projectRole.key === "viewer" ? "viewer" : "contributor";
+      await tx.projectMembership.create({ data: { project_id: parsed.data.project_id, user_id: created.id, role: legacy, role_id: projectRole.id } });
+    }
     return tx.user.findUniqueOrThrow({
       where: { id: created.id },
-      include: { user_roles: { include: { role: { select: { id: true, key: true, name: true, scope: true } } } } }
+      include: companyUserInclude
     });
   });
   return reply.code(201).send(publicCompanyUser(user));
 });
 
 app.patch("/admin/users/:id", async (request, reply) => {
-  if (!await requireCompanyAdmin(request, reply)) return;
+  const admin = await requireCompanyAdmin(request, reply);
+  if (!admin) return;
   const params = userIdParamsSchema.safeParse(request.params);
   const parsed = companyUserUpdateSchema.safeParse(request.body);
   if (!params.success || !parsed.success) return reply.code(400).send({ error: "Invalid user update" });
+  if (params.data.id === admin.id && (parsed.data.role_key !== undefined || parsed.data.is_active === false)) {
+    return reply.code(403).send({ error: "You cannot change your own role or deactivate yourself. Ask another company admin." });
+  }
 
   let roleId: string | null = null;
   if (parsed.data.role_key) {
@@ -416,7 +445,7 @@ app.patch("/admin/users/:id", async (request, reply) => {
 
   const user = await db.user.findUniqueOrThrow({
     where: { id: params.data.id },
-    include: { user_roles: { include: { role: { select: { id: true, key: true, name: true, scope: true } } } } }
+    include: companyUserInclude
   });
   if (parsed.data.is_active === false) {
     await db.refreshToken.updateMany({ where: { user_id: params.data.id, revoked_at: null }, data: { revoked_at: new Date() } });

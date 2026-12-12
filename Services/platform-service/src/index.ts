@@ -1,10 +1,11 @@
+import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { v2 as cloudinary } from "cloudinary";
 import nodemailer from "nodemailer";
 import { createService, Prisma } from "@cems/shared";
 
 const service = createService("platform", 4006);
-const { app, db, companyContext } = service;
+const { app, db, companyContext, projectContext } = service;
 
 const cloudinaryConfigured = Boolean(process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET);
 if (cloudinaryConfigured) {
@@ -163,17 +164,47 @@ const attachmentConfirmSchema = attachmentSignSchema.extend({
   size_bytes: z.number().int().nonnegative().nullable().optional()
 });
 
+function signUpload() {
+  const timestamp = Math.floor(Date.now() / 1000);
+  const folder = process.env.CLOUDINARY_UPLOAD_FOLDER ?? "cems";
+  const signature = cloudinary.utils.api_sign_request({ timestamp, folder }, process.env.CLOUDINARY_API_SECRET!);
+  return { cloud_name: process.env.CLOUDINARY_CLOUD_NAME, api_key: process.env.CLOUDINARY_API_KEY, timestamp, signature, folder };
+}
+
+async function saveAttachment(data: z.infer<typeof attachmentConfirmSchema>, userId: string) {
+  const rows = await db.$queryRaw<Array<Record<string, unknown>>>(Prisma.sql`
+    insert into public.attachments (project_id, entity_type, entity_id, public_id, secure_url, resource_type, format, filename, mime_type, size_bytes, uploaded_by)
+    values (${data.project_id}::uuid, ${data.entity_type}, ${data.entity_id}::uuid,
+      ${data.public_id}, ${data.secure_url}, ${data.resource_type}, ${data.format ?? null},
+      ${data.filename ?? null}, ${data.mime_type ?? null}, ${data.size_bytes ?? null}, ${userId}::uuid)
+    on conflict (provider, public_id) do update set secure_url = excluded.secure_url
+    returning id, project_id, entity_type, entity_id, public_id, secure_url, resource_type, format, filename, mime_type, size_bytes, created_at
+  `);
+  return rows[0];
+}
+
+app.post("/projects/:projectId/attachments/sign", async (request, reply) => {
+  const context = await projectContext(request, reply, "attachments.create");
+  if (!context) return;
+  if (!cloudinaryConfigured) return reply.code(503).send({ error: "Photo upload is not configured on this server" });
+  return signUpload();
+});
+
+app.post("/projects/:projectId/attachments", async (request, reply) => {
+  const context = await projectContext(request, reply, "attachments.create");
+  if (!context) return;
+  const parsed = attachmentConfirmSchema.safeParse({ ...(request.body as object), project_id: context.projectId });
+  if (!parsed.success) return reply.code(400).send({ error: "Invalid attachment" });
+  return reply.code(201).send(await saveAttachment(parsed.data, context.userId));
+});
+
 app.post("/attachments/sign", async (request, reply) => {
   const context = await companyContext(request, reply, "attachments.create");
   if (!context) return;
   const parsed = attachmentSignSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "Invalid attachment request" });
   if (!cloudinaryConfigured) return reply.code(503).send({ error: "Cloudinary is not configured" });
-  const timestamp = Math.floor(Date.now() / 1000);
-  const folder = process.env.CLOUDINARY_UPLOAD_FOLDER ?? "cems";
-  const params = { timestamp, folder };
-  const signature = cloudinary.utils.api_sign_request(params, process.env.CLOUDINARY_API_SECRET!);
-  return { cloud_name: process.env.CLOUDINARY_CLOUD_NAME, api_key: process.env.CLOUDINARY_API_KEY, timestamp, signature, folder };
+  return signUpload();
 });
 
 app.post("/attachments", async (request, reply) => {
@@ -181,27 +212,31 @@ app.post("/attachments", async (request, reply) => {
   if (!context) return;
   const parsed = attachmentConfirmSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "Invalid attachment" });
-  const rows = await db.$queryRaw<Array<Record<string, unknown>>>(Prisma.sql`
-    insert into public.attachments (project_id, entity_type, entity_id, public_id, secure_url, resource_type, format, filename, mime_type, size_bytes, uploaded_by)
-    values (${parsed.data.project_id}::uuid, ${parsed.data.entity_type}, ${parsed.data.entity_id}::uuid,
-      ${parsed.data.public_id}, ${parsed.data.secure_url}, ${parsed.data.resource_type}, ${parsed.data.format ?? null},
-      ${parsed.data.filename ?? null}, ${parsed.data.mime_type ?? null}, ${parsed.data.size_bytes ?? null}, ${context.userId}::uuid)
-    on conflict (provider, public_id) do update set secure_url = excluded.secure_url
-    returning id, project_id, entity_type, entity_id, public_id, secure_url, resource_type, format, filename, mime_type, size_bytes, created_at
-  `);
-  return reply.code(201).send(rows[0]);
+  return reply.code(201).send(await saveAttachment(parsed.data, context.userId));
 });
 
 app.get("/notifications", async (request, reply) => {
-  const context = await companyContext(request, reply, "notifications.view");
-  if (!context) return;
+  const userId = request.user?.id;
+  if (!userId) return reply.code(401).send({ error: "Missing user context" });
   return db.$queryRaw(Prisma.sql`
     select id, type, entity_type, entity_id, title, message, read_at, email_sent_at, created_at
-    from public.notifications where user_id = ${context.userId}::uuid order by created_at desc limit 100
+    from public.notifications where user_id = ${userId}::uuid order by created_at desc limit 50
   `);
 });
 
+app.post("/notifications/read-all", async (request, reply) => {
+  const userId = request.user?.id;
+  if (!userId) return reply.code(401).send({ error: "Missing user context" });
+  await db.$executeRaw(Prisma.sql`update public.notifications set read_at = now() where user_id = ${userId}::uuid and read_at is null`);
+  return { status: "read" };
+});
+
 app.post("/notifications/create", async (request, reply) => {
+  const serviceToken = request.headers["x-service-token"];
+  const expected = process.env.INTERNAL_SERVICE_TOKEN ?? "";
+  if (!expected || typeof serviceToken !== "string" || serviceToken.length !== expected.length || !timingSafeEqual(Buffer.from(serviceToken), Buffer.from(expected))) {
+    return reply.code(403).send({ error: "Only services can create notifications" });
+  }
   const parsed = z.object({
     user_id: z.uuid(),
     type: z.string().trim().min(1).max(100),
@@ -235,11 +270,11 @@ app.post("/notifications/create", async (request, reply) => {
 });
 
 app.post("/notifications/:id/read", async (request, reply) => {
-  const context = await companyContext(request, reply, "notifications.view");
-  if (!context) return;
+  const userId = request.user?.id;
+  if (!userId) return reply.code(401).send({ error: "Missing user context" });
   const params = z.object({ id: z.uuid() }).safeParse(request.params);
   if (!params.success) return reply.code(400).send({ error: "Invalid notification" });
-  await db.$executeRaw(Prisma.sql`update public.notifications set read_at = now() where id = ${params.data.id}::uuid and user_id = ${context.userId}::uuid`);
+  await db.$executeRaw(Prisma.sql`update public.notifications set read_at = now() where id = ${params.data.id}::uuid and user_id = ${userId}::uuid`);
   return { status: "read" };
 });
 

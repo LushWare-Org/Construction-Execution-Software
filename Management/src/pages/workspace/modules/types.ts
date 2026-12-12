@@ -1,4 +1,4 @@
-import type { Project } from "../../../lib/api";
+import type { Project, ProjectAccess, ProjectSummary, WorkOrder as ApiWorkOrder } from "../../../lib/api";
 import type { AuthUser } from "../../../lib/auth";
 
 export type ModuleName =
@@ -8,6 +8,7 @@ export type ModuleName =
   | "Settings" | "Help & Support";
 
 export type OrderStatus = "Ready" | "In progress" | "Blocked" | "Complete";
+export type OrderCommand = "release" | "start" | "hold" | "complete" | "reopen";
 
 export interface WorkOrder {
   id?: string;
@@ -19,7 +20,12 @@ export interface WorkOrder {
   actual: string;
   status: OrderStatus;
   updatedAt?: string;
+  plannedQuantity?: number | null;
+  actualQuantity?: number;
+  raw?: ApiWorkOrder;
 }
+
+export type Can = (permission: string) => boolean;
 
 export interface ModulePageProps {
   projectLabel: string;
@@ -30,11 +36,18 @@ export interface ModulePageProps {
   onSearch: (value: string) => void;
   statusFilter: string;
   onStatusFilter: (value: string) => void;
-  onStatus: (code: string, status: OrderStatus) => void;
   onQuantity: (code: string, quantity: number) => void;
-  onCommand: (code: string, command: "release" | "start" | "hold" | "complete" | "close" | "reopen") => void;
+  onCommand: (code: string, command: OrderCommand) => void;
   onCreateProject: () => void;
   onCreateOrder: () => void;
+  onEditOrder: (order: WorkOrder) => void;
+  onSelectProject: (projectId: string) => void;
+  onUpdateProject: (projectId: string, input: Partial<Pick<Project, "name" | "status">>) => Promise<void>;
+  onNavigate: (module: ModuleName) => void;
+  onRefresh: () => void;
+  can: Can;
+  access: ProjectAccess | null;
+  summary: ProjectSummary | null;
   settingsTab?: string;
   settingsRequest?: number;
   userEmail?: string;

@@ -15,6 +15,7 @@
     "db:generate": "pnpm --filter @cems/shared generate",
     "user:create": "dotenv -e .env -- pnpm --filter @cems/auth-service exec tsx src/create-user.ts",
     "projects:seed": "dotenv -e .env -- pnpm --filter @cems/projects-service seed:projects",
+    "demo:seed": "dotenv -e .env -- pnpm --filter @cems/projects-service seed:demo",
     "nginx:start": "docker-compose --env-file .env -f nginx/docker-compose.yml up -d --build",
     "nginx:stop": "docker-compose --env-file .env -f nginx/docker-compose.yml down",
     "nginx:reload": "docker-compose --env-file .env -f nginx/docker-compose.yml restart",

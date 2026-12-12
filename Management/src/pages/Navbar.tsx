@@ -1,8 +1,23 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AuthUser } from "../lib/auth";
 import { Activity, Bell, Check, ChevronDown, Construction, LogOut, Settings, UserRound } from "lucide-react";
-import type { Project, PublicBranding } from "../lib/api";
+import { api, type AppNotification, type Project, type PublicBranding } from "../lib/api";
 import type { ModuleName, WorkOrder } from "./workspace/modules/types";
+
+const notificationTargets: Record<string, ModuleName> = {
+  daily_log: "Daily Logs", timesheet: "Workforce", requisition: "Materials & Procurement", purchase_order: "Materials & Procurement",
+  goods_receipt: "Materials & Procurement", work_order: "Work Orders", inspection: "Quality & Inspections", site_issue: "Site Coordination"
+};
+
+function timeAgo(value: string) {
+  const minutes = Math.round((Date.now() - new Date(value).getTime()) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  const days = Math.round(hours / 24);
+  return days < 7 ? `${days} day${days === 1 ? "" : "s"} ago` : new Date(value).toLocaleDateString();
+}
 
 export function Navbar({
   branding,
@@ -58,10 +73,38 @@ export function Navbar({
     };
   }, []);
 
-  const alerts = orders
-    .filter((order) => order.status === "Blocked")
-    .slice(0, 3)
-    .map((order) => ({ title: order.code, detail: order.activity, tone: "red" }));
+  const blocked = orders.filter((order) => order.status === "Blocked");
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [notificationError, setNotificationError] = useState<string | null>(null);
+  const unread = notifications.filter((item) => !item.read_at).length;
+  const badge = unread + blocked.length;
+
+  const loadNotifications = useCallback(async () => {
+    try { setNotifications(await api.listNotifications()); setNotificationError(null); }
+    catch (error) { setNotificationError((error as Error).message); }
+  }, []);
+
+  useEffect(() => {
+    if (!session) return;
+    void loadNotifications();
+    const timer = window.setInterval(() => { if (document.visibilityState === "visible") void loadNotifications(); }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [session, loadNotifications]);
+
+  async function openNotification(item: AppNotification) {
+    if (!item.read_at) {
+      setNotifications((current) => current.map((row) => row.id === item.id ? { ...row, read_at: new Date().toISOString() } : row));
+      void api.markNotificationRead(item.id).catch(() => undefined);
+    }
+    const target = item.entity_type ? notificationTargets[item.entity_type] : undefined;
+    if (target) onNavigate(target);
+    setShowNotifications(false);
+  }
+
+  async function markAllRead() {
+    setNotifications((current) => current.map((row) => row.read_at ? row : { ...row, read_at: new Date().toISOString() }));
+    await api.markAllNotificationsRead().catch(() => undefined);
+  }
 
   return (
     <header ref={navbarRef} className="sticky top-0 z-20 flex min-h-16 items-center justify-between gap-3 border-b border-white/10 bg-gradient-to-r from-[#193d68] to-[#102c4d] px-4 text-white shadow-sm sm:px-5">
@@ -98,7 +141,7 @@ export function Navbar({
                   onClick={() => { onSelectProject(project.id); setShowProjects(false); }}
                   className="flex w-full items-center justify-between rounded-md px-3 py-2.5 text-left text-xs hover:bg-slate-50"
                 >
-                  <span><strong className="block">{project.name}</strong><small className="mt-0.5 block text-[9px] text-slate-400">Construction project</small></span>
+                  <span><strong className="block">{project.name}</strong></span>
                   {selectedProjectId === project.id && <Check size={15} className="text-blue-600" />}
                 </button>
               ))}
@@ -109,33 +152,53 @@ export function Navbar({
         <div className="relative">
           <button
             type="button"
-            aria-label="Notifications"
-            onClick={() => { setShowNotifications((show) => !show); setShowProjects(false); setShowAccount(false); }}
-            className="relative grid size-10 place-items-center rounded-md border border-white/10 text-white transition hover:bg-white/10"
+            aria-label={badge > 0 ? `Notifications, ${badge} unread or blocked` : "Notifications"}
+            title="Notifications"
+            aria-expanded={showNotifications}
+            onClick={() => { if (!showNotifications) void loadNotifications(); setShowNotifications((show) => !show); setShowProjects(false); setShowAccount(false); }}
+            className="relative grid size-10 place-items-center rounded-md border border-white/10 text-white transition hover:border-white/20 hover:bg-white/10 focus-visible:outline-offset-1"
           >
-            <Bell size={18} />
-            {alerts.length > 0 && <span className="absolute right-1 top-1 grid size-4 place-items-center rounded-full bg-red-500 text-[8px] font-bold">{alerts.length}</span>}
+            <Bell size={18} strokeWidth={1.8} />
+            {badge > 0 && (
+              <span
+                className="absolute -right-0.5 -top-0.5 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-red-500 px-1 text-[9px] font-extrabold leading-none tabular-nums text-white ring-2 ring-[#15385f]"
+              >
+                {badge > 99 ? "99+" : badge}
+              </span>
+            )}
           </button>
 
           {showNotifications && (
-            <div className="absolute right-0 top-12 z-30 w-80 rounded-lg border border-slate-200 bg-white p-3 text-slate-800 shadow-xl">
-              <p className="mb-2 px-1 font-display text-sm font-extrabold">Blocked work orders</p>
-              {alerts.length === 0 && <p className="border-t border-slate-100 px-1 py-3 text-xs text-slate-500">No blocked work orders.</p>}
-              {alerts.map((alert) => (
-                <div key={alert.title} className="flex gap-3 border-t border-slate-100 px-1 py-3">
-                  <span className={`mt-1 size-2 shrink-0 rounded-full ${alert.tone === "red" ? "bg-red-500" : alert.tone === "amber" ? "bg-amber-500" : "bg-blue-500"}`} />
-                  <span>
-                    <strong className="block text-xs">{alert.title}</strong>
-                    <small className="mt-0.5 block text-[10px] text-slate-500">{alert.detail}</small>
-                  </span>
-                </div>
-              ))}
-              <button
-                type="button"
-                className="mt-1 flex w-full items-center justify-between border-t border-slate-100 pt-3 text-xs font-bold text-blue-700"
-                onClick={() => { onNavigate("Work Orders"); setShowNotifications(false); }}
-              >
-                Open work orders <Activity size={14} />
+            <div className="absolute right-0 top-12 z-30 w-[22rem] max-w-[calc(100vw-2rem)] rounded-lg border border-slate-200 bg-white text-slate-800 shadow-xl">
+              <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+                <p className="font-display text-sm font-extrabold">Notifications{unread > 0 && <span className="ml-1 text-xs font-semibold text-slate-500">({unread} new)</span>}</p>
+                {unread > 0 && <button type="button" onClick={() => void markAllRead()} className="text-xs font-bold text-blue-700">Mark all as read</button>}
+              </div>
+              <div className="max-h-96 overflow-y-auto">
+                {notificationError && <p className="px-4 py-3 text-xs text-red-700">{notificationError}</p>}
+                {!notificationError && notifications.length === 0 && <p className="px-4 py-6 text-center text-xs text-slate-500">No notifications yet. You will be told here when a daily log or request needs you, or when yours is approved or sent back.</p>}
+                {notifications.slice(0, 20).map((item) => (
+                  <button key={item.id} type="button" onClick={() => void openNotification(item)} className={`flex w-full gap-3 border-b border-slate-100 px-4 py-3 text-left hover:bg-slate-50 ${item.read_at ? "" : "bg-blue-50/60"}`}>
+                    <span className={`mt-1.5 size-2 shrink-0 rounded-full ${item.read_at ? "bg-slate-300" : "bg-blue-600"}`} />
+                    <span className="min-w-0 flex-1">
+                      <strong className={`block text-xs ${item.read_at ? "font-semibold text-slate-700" : "text-slate-900"}`}>{item.title}</strong>
+                      {item.message && <small className="mt-0.5 block text-[11px] text-slate-500">{item.message}</small>}
+                      <small className="mt-1 block text-[10px] text-slate-400">{timeAgo(item.created_at)}</small>
+                    </span>
+                  </button>
+                ))}
+                {blocked.length > 0 && <>
+                  <p className="bg-slate-50 px-4 py-2 text-[10px] font-bold uppercase tracking-wide text-slate-500">Needs attention</p>
+                  {blocked.slice(0, 5).map((order) => (
+                    <button key={order.code} type="button" onClick={() => { onNavigate("Work Orders"); setShowNotifications(false); }} className="flex w-full gap-3 border-b border-slate-100 px-4 py-3 text-left hover:bg-slate-50">
+                      <span className="mt-1.5 size-2 shrink-0 rounded-full bg-red-500" />
+                      <span className="min-w-0"><strong className="block text-xs">{order.code} is blocked</strong><small className="mt-0.5 block truncate text-[11px] text-slate-500">{order.activity}</small></span>
+                    </button>
+                  ))}
+                </>}
+              </div>
+              <button type="button" className="flex w-full items-center justify-between px-4 py-3 text-xs font-bold text-blue-700" onClick={() => { onNavigate("Work Orders"); setShowNotifications(false); }}>
+                Open work orders{blocked.length > 0 ? ` (${blocked.length} blocked)` : ""} <Activity size={14} />
               </button>
             </div>
           )}

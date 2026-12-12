@@ -10,6 +10,7 @@
     "dev": "tsx watch --clear-screen=false --exclude \"../shared/dist/**\" src/index.ts",
     "build": "tsc -p tsconfig.json",
     "seed:projects": "tsx src/seed-projects.ts",
+    "seed:demo": "tsx src/seed-demo.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {

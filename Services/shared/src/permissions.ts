@@ -23,6 +23,26 @@ const compatibilityPermissions: Record<ProjectAccess, readonly PermissionKey[]> 
   manage: ["projects.admin"]
 };
 
+export const PERMISSION_MODULES = [
+  "projects", "project_memberships", "wbs_nodes", "locations", "project_assignments", "wbs_packages", "schedule_activities",
+  "work_orders", "daily_logs", "timesheets", "boq", "material_requirements", "requisitions", "purchase_orders", "goods_receipts",
+  "stores", "stock", "subcontracts", "suppliers", "deliveries", "crews", "attendance", "equipment", "service_records",
+  "cost_items", "progress_entries", "site_issues", "inspections", "support_requests", "attachments", "notifications",
+  "labour_rates", "equipment_rates"
+] as const;
+
+const PERMISSION_ACTIONS: readonly PermissionAction[] = ["view", "create", "edit", "delete", "approve", "admin"];
+
+export function effectivePermissions(explicitPermissions: readonly string[], legacyRole: ProjectRole, legacyFallback: boolean): string[] {
+  const granted = new Set(explicitPermissions);
+  if (legacyFallback) {
+    for (const module of PERMISSION_MODULES) {
+      for (const action of PERMISSION_ACTIONS) if (legacyActions[legacyRole].has(action)) granted.add(`${module}.${action}`);
+    }
+  }
+  return [...granted].sort();
+}
+
 export function permissionFor(module: string, action: PermissionAction): PermissionKey {
   return `${module}.${action}`;
 }

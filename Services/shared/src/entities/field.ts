@@ -17,7 +17,7 @@ export const FIELD_ENTITIES = {
     ]
   },
   site_issues: {
-    service: "field", title: "Issues & RFIs", recordLabel: "issue", path: "site-issues", table: "site_issues", model: "siteIssue",
+    service: "field", title: "Issues & RFIs (Requests for Information)", recordLabel: "issue", path: "site-issues", table: "site_issues", model: "siteIssue",
     labelKey: "title", secondaryKey: "description",
     statuses: [status("Open", "red"), status("Response due", "amber"), status("Answered", "blue"), status("Closed", "green")],
     fields: [

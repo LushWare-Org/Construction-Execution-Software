@@ -3,6 +3,7 @@ import { api, type PublicBranding } from "./lib/api";
 import { getSession, logout, onSessionExpired, type AuthUser } from "./lib/auth";
 import { Login } from "./pages/Login";
 import { WorkspaceShell } from "./pages/WorkspaceShell";
+import { forgetRemembered } from "./pages/workspace/modules/components";
 
 const fallbackBranding: PublicBranding = { name: "CEMS", logo_url: null };
 
@@ -34,5 +35,10 @@ export function App() {
   </div>;
   if (!session) return <Login branding={branding} onLogin={setSession} />;
 
-  return <WorkspaceShell branding={branding} session={session} onSignOut={() => { void logout().finally(() => setSession(null)); }} />;
+  const signOut = () => {
+    forgetRemembered();
+    window.history.replaceState(null, "", "/");
+    void logout().finally(() => setSession(null));
+  };
+  return <WorkspaceShell branding={branding} session={session} onSignOut={signOut} />;
 }

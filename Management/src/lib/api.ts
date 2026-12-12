@@ -1,5 +1,6 @@
 import { ENTITIES, type EntityKey, type ServiceName } from "@cems/entities";
 import { notifySessionExpired, refreshSession } from "./auth";
+import { cache } from "./cache";
 
 const baseUrl = import.meta.env.VITE_API_URL ?? "";
 
@@ -42,6 +43,9 @@ export interface WorkOrder {
   created_at: string;
   updated_at: string;
 }
+
+export type WorkOrderInput = Pick<WorkOrder, "activity" | "location"> & Partial<Pick<WorkOrder,
+  "crew" | "planned_quantity" | "unit" | "wbs_node_id" | "activity_id" | "location_id" | "cost_code_id" | "crew_id" | "planned_start" | "planned_finish" | "instructions" | "priority">>;
 
 export type EntityRecord = Record<string, string | number | null> & {
   id: string;
@@ -119,6 +123,78 @@ export interface ProjectSummary {
   work_orders: Partial<Record<WorkOrderStatus, number>>;
   daily_logs?: Partial<Record<"Draft" | "Submitted" | "Approved" | "Rejected", number>>;
   open_constraints?: number;
+  approvals?: { daily_logs: number; timesheets: number; requisitions: number; purchase_orders: number; goods_receipts: number; rejected_logs: number };
+  cost?: { budget: number; committed: number; actual: number };
+  material_shortages?: number;
+  stock_value?: number;
+}
+
+export interface ProjectAccess {
+  role: ProjectRole;
+  role_key: string | null;
+  role_name: string | null;
+  permissions: string[];
+}
+
+export type Row = Record<string, unknown>;
+
+export interface DailyLogLines {
+  quantities: Array<{ work_order_id: string | null; wbs_node_id?: string | null; cost_code_id: string | null; qty: number; unit_id?: string | null; notes: string | null }>;
+  labour: Array<{ worker_id: string | null; trade_id: string | null; cost_code_id: string | null; regular_hours: number; ot_hours: number; notes: string | null }>;
+  equipment: Array<{ equipment_id: string | null; cost_code_id: string | null; worked_hours: number; idle_hours: number; meter_reading?: number | null; notes: string | null }>;
+  materials: Array<{ material_id: string | null; store_id: string | null; cost_code_id: string | null; qty: number; unit_id?: string | null; notes: string | null }>;
+  delays: Array<{ reason: string; hours: number; note: string | null }>;
+}
+
+export interface DailyLogDetail extends DailyLog {
+  lines: DailyLogLines;
+  attachments: Array<{ id: string; secure_url: string; filename: string | null; created_at: string }>;
+}
+
+export interface AppNotification {
+  id: string;
+  type: string;
+  entity_type: string | null;
+  entity_id: string | null;
+  title: string;
+  message: string | null;
+  read_at: string | null;
+  created_at: string;
+}
+
+export interface ScheduleActivity {
+  id: string;
+  title: string;
+  start_date: string;
+  finish_date: string;
+  status: string;
+  percent_complete: number;
+  responsible: string | null;
+  wbs_package_id: string | null;
+  wbs_node_id: string | null;
+  wbs_label: string | null;
+  work_orders: number;
+  percent_from_work_orders: boolean;
+  cpm: { earlyStart: string; earlyFinish: string; lateStart: string; lateFinish: string; totalFloat: number; critical: boolean } | null;
+}
+
+export interface Schedule {
+  project_finish: string | null;
+  warning: string | null;
+  links: Array<{ id: string; predecessor_id: string; successor_id: string; lag_days: number }>;
+  activities: ScheduleActivity[];
+}
+
+export interface Progress {
+  as_of: string;
+  percent_complete: number;
+  planned_percent: number;
+  planned_start: string | null;
+  planned_finish: string | null;
+  earned_value: { bac: number; pv: number; ev: number; ac: number; cv: number; sv: number; cpi: number | null; spi: number | null; eac: number; vac: number };
+  wbs: Array<{ id: string; code: string; name: string; work_orders: number; percent_complete: number; planned_percent: number; budget: number; planned_start: string | null; planned_finish: string | null }>;
+  work_orders: Array<{ id: string; code: string; activity: string; status: WorkOrderStatus; unit: string | null; planned_quantity: number | null; actual_quantity: number; planned_start: string | null; planned_finish: string | null; wbs_code: string | null; wbs_name: string | null; percent_complete: number; planned_percent: number }>;
+  weekly: Array<{ week: string; qty: number; labour_hours: number; logs: number }>;
 }
 
 export type ProjectRole = "owner" | "manager" | "contributor" | "viewer";
@@ -132,6 +208,7 @@ export interface CompanyRole {
 
 export type CompanyResourceKey = "units" | "cost-codes" | "trades" | "workers" | "crews" | "equipment" | "suppliers" | "subcontractors" | "materials";
 export type CompanyResourceRecord = Record<string, string | number | boolean | null> & { id: string };
+export interface CrewMember { crew_id: string; worker_id: string; role: string }
 
 export interface TreeRecord {
   id: string;
@@ -175,6 +252,7 @@ export interface CompanyUser {
   created_at: string;
   updated_at: string;
   company_roles: Array<{ id: string; key: string; name: string }>;
+  projects: Array<{ project_id: string; project_name: string; role_key: string | null; role_name: string | null }>;
 }
 
 export interface DailyLog {
@@ -196,6 +274,12 @@ export interface DailyLog {
   rejection_reason: string | null;
   created_at: string;
   updated_at: string;
+  work_order_code?: string | null;
+  work_order_activity?: string | null;
+  crew_name?: string | null;
+  foreman_name?: string | null;
+  approved_by_name?: string | null;
+  warnings?: string[];
 }
 
 export interface ProjectMembership {
@@ -204,6 +288,8 @@ export interface ProjectMembership {
   user_id: string;
   role: ProjectRole;
   role_id: string | null;
+  role_key: string | null;
+  role_name: string | null;
   created_at: string;
   user: { email: string; full_name: string };
 }
@@ -231,6 +317,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!response.ok) {
     throw new Error(body?.error ?? `Request failed (${response.status})`);
   }
+  if ((init.method ?? "GET").toUpperCase() !== "GET" && !path.startsWith("/platform/notifications")) cache.expireAll();
   return body as T;
 }
 
@@ -257,7 +344,7 @@ export const api = {
   getCompanySettings: () => request<CompanySettings>("/platform/admin/settings"),
   listCompanyRoles: () => request<CompanyRole[]>("/auth/admin/roles"),
   listCompanyUsers: () => request<CompanyUser[]>("/auth/admin/users"),
-  createCompanyUser: (input: { email: string; full_name: string; password: string; role_key: string }) =>
+  createCompanyUser: (input: { email: string; full_name: string; password: string; role_key: string; project_id?: string; project_role_key?: string }) =>
     request<CompanyUser>("/auth/admin/users", { method: "POST", body: JSON.stringify(input) }),
   updateCompanyUser: (id: string, input: { full_name?: string; is_active?: boolean; role_key?: string }) =>
     request<CompanyUser>(`/auth/admin/users/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
@@ -271,6 +358,10 @@ export const api = {
     request<CompanyResourceRecord>(`/resources/company/${resource}/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
   deleteCompanyResource: (resource: CompanyResourceKey, id: string) =>
     request<null>(`/resources/company/${resource}/${id}`, { method: "DELETE" }),
+  listCrewMembers: () =>
+    request<CrewMember[]>("/resources/company/crew-members"),
+  setCrewMembers: (crewId: string, workerIds: string[]) =>
+    request<CrewMember[]>(`/resources/company/crews/${crewId}/members`, { method: "PUT", body: JSON.stringify({ worker_ids: workerIds }) }),
   listLocations: (projectId: string) => request<TreeRecord[]>(`/projects/${projectId}/locations`),
   createLocation: (projectId: string, input: { parent_id?: string | null; code: string; name: string; type: "site" | "building" | "level" | "zone" }) =>
     request<TreeRecord>(`/projects/${projectId}/locations`, { method: "POST", body: JSON.stringify(input) }),
@@ -290,21 +381,51 @@ export const api = {
     request<ProjectResourceAssignment>(`/projects/${projectId}/assignments`, { method: "POST", body: JSON.stringify(input) }),
   deleteAssignment: (projectId: string, id: string) =>
     request<null>(`/projects/${projectId}/assignments/${id}`, { method: "DELETE" }),
+  getProjectAccess: (projectId: string) => request<ProjectAccess>(`/projects/${projectId}/access`),
+  listProjectRoles: (projectId: string) => request<Array<{ id: string; key: string; name: string }>>(`/projects/${projectId}/roles`),
   listDailyLogs: (projectId: string) => request<DailyLog[]>(`/field/projects/${projectId}/daily-logs`),
+  getDailyLog: (projectId: string, logId: string) => request<DailyLogDetail>(`/field/projects/${projectId}/daily-logs/${logId}`),
   createDailyLog: (projectId: string, input: { log_date: string; work_order_id?: string | null; crew_id?: string | null; weather?: string | null; shift?: string | null; summary?: string | null }) =>
     request<DailyLog>(`/field/projects/${projectId}/daily-logs`, { method: "POST", body: JSON.stringify(input) }),
-  saveDailyLogLines: (projectId: string, logId: string, input: Record<string, unknown>) =>
+  updateDailyLog: (projectId: string, logId: string, input: { log_date?: string; work_order_id?: string | null; crew_id?: string | null; weather?: string | null; shift?: string | null; summary?: string | null }) =>
+    request<{ status: string }>(`/field/projects/${projectId}/daily-logs/${logId}`, { method: "PATCH", body: JSON.stringify(input) }),
+  saveDailyLogLines: (projectId: string, logId: string, input: DailyLogLines) =>
     request<{ status: string }>(`/field/projects/${projectId}/daily-logs/${logId}/lines`, { method: "PUT", body: JSON.stringify(input) }),
   commandDailyLog: (projectId: string, logId: string, command: "submit" | "approve" | "reject" | "reopen", body?: Record<string, unknown>) =>
     request<DailyLog>(`/field/projects/${projectId}/daily-logs/${logId}/${command}`, { method: "POST", body: body ? JSON.stringify(body) : undefined }),
-  signCloudinaryAttachment: (projectId: string, entityId: string, entityType: "daily_log" | "work_order" | "inspection" | "issue" = "daily_log") =>
-    request<{ cloud_name: string; api_key: string; timestamp: number; signature: string; folder: string }>("/platform/attachments/sign", { method: "POST", body: JSON.stringify({ project_id: projectId, entity_type: entityType, entity_id: entityId }) }),
-  confirmAttachment: (input: { project_id: string; entity_type: "daily_log" | "work_order" | "inspection" | "issue"; entity_id: string; public_id: string; secure_url: string; resource_type: "image" | "raw" | "video"; format?: string; filename?: string; mime_type?: string; size_bytes?: number }) =>
-    request<Record<string, unknown>>("/platform/attachments", { method: "POST", body: JSON.stringify(input) }),
-  listNotifications: () => request<Array<Record<string, unknown>>>("/platform/notifications"),
-  listTimesheets: (projectId: string) => request<Array<Record<string, unknown>>>(`/field/projects/${projectId}/timesheets`),
+  signProjectAttachment: (projectId: string) =>
+    request<{ cloud_name: string; api_key: string; timestamp: number; signature: string; folder: string }>(`/platform/projects/${projectId}/attachments/sign`, { method: "POST" }),
+  confirmProjectAttachment: (projectId: string, input: { entity_type: "daily_log" | "work_order" | "inspection" | "issue"; entity_id: string; public_id: string; secure_url: string; resource_type: "image" | "raw" | "video"; format?: string; filename?: string; mime_type?: string; size_bytes?: number }) =>
+    request<Record<string, unknown>>(`/platform/projects/${projectId}/attachments`, { method: "POST", body: JSON.stringify(input) }),
+  listNotifications: () => request<AppNotification[]>("/platform/notifications"),
+  markNotificationRead: (id: string) => request<{ status: string }>(`/platform/notifications/${id}/read`, { method: "POST" }),
+  markAllNotificationsRead: () => request<{ status: string }>("/platform/notifications/read-all", { method: "POST" }),
+  listTimesheets: (projectId: string) => request<Row[]>(`/field/projects/${projectId}/timesheets`),
+  listTimesheetLines: (projectId: string, id: string) => request<Row[]>(`/field/projects/${projectId}/timesheets/${id}/lines`),
   commandTimesheet: (projectId: string, id: string, command: "submit" | "approve" | "reject" | "reopen") =>
     request<{ id: string; status: string }>(`/field/projects/${projectId}/timesheets/${id}/${command}`, { method: "POST" }),
+  getSchedule: (projectId: string) => request<Schedule>(`/projects/${projectId}/schedule`),
+  addScheduleLink: (projectId: string, input: { predecessor_id: string; successor_id: string; lag_days?: number }) =>
+    request<Row>(`/projects/${projectId}/schedule/links`, { method: "POST", body: JSON.stringify(input) }),
+  deleteScheduleLink: (projectId: string, linkId: string) => request<null>(`/projects/${projectId}/schedule/links/${linkId}`, { method: "DELETE" }),
+  getProgress: (projectId: string) => request<Progress>(`${servicePath("reporting", projectId)}/progress`),
+  listPlant: (projectId: string) => request<Row[]>(`/resources/projects/${projectId}/plant`),
+  listRequisitionLines: (projectId: string, id: string) => request<Row[]>(`/resources/projects/${projectId}/requisitions/${id}/lines`),
+  listProcurementPurchaseOrders: (projectId: string) => request<Row[]>(`/resources/projects/${projectId}/procurement/purchase-orders`),
+  deleteMaterialRequirement: (projectId: string, id: string) => request<null>(`/resources/projects/${projectId}/material-requirements/${id}`, { method: "DELETE" }),
+  updateBoqItem: (projectId: string, id: string, input: Row) => request<Row>(`/resources/projects/${projectId}/boq/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
+  listSubcontractClaims: (projectId: string, id: string) => request<Row[]>(`/resources/projects/${projectId}/subcontracts/${id}/claims`),
+  createSubcontractClaim: (projectId: string, id: string, input: { claim_date: string; gross_amount: number; retention_amount?: number; approve?: boolean }) =>
+    request<Row>(`/resources/projects/${projectId}/subcontracts/${id}/claims`, { method: "POST", body: JSON.stringify(input) }),
+  listBudgetLines: (projectId: string) => request<Row[]>(`/cost/projects/${projectId}/budget-lines`),
+  createBudgetLine: (projectId: string, input: { cost_code_id: string; wbs_node_id?: string | null; category: string; amount: number; qty?: number; hours?: number }) =>
+    request<Row>(`/cost/projects/${projectId}/budget-lines`, { method: "POST", body: JSON.stringify(input) }),
+  updateBudgetLine: (projectId: string, id: string, input: Row) => request<Row>(`/cost/projects/${projectId}/budget-lines/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
+  deleteBudgetLine: (projectId: string, id: string) => request<null>(`/cost/projects/${projectId}/budget-lines/${id}`, { method: "DELETE" }),
+  createLabourRate: (input: { worker_id?: string | null; trade_id?: string | null; regular: number; overtime: number; effective_from: string; effective_to?: string | null }) =>
+    request<Row>("/cost/company/labour-rates", { method: "POST", body: JSON.stringify(input) }),
+  createEquipmentRate: (input: { equipment_id?: string | null; equipment_class?: string | null; hourly: number; idle_hourly: number; effective_from: string; effective_to?: string | null }) =>
+    request<Row>("/cost/company/equipment-rates", { method: "POST", body: JSON.stringify(input) }),
   saveCompanySettings: (input: Pick<CompanySettings, "name" | "currency" | "timezone" | "week_start" | "report_header">) =>
     request<CompanySettings>("/platform/admin/settings", { method: "PUT", body: JSON.stringify(input) }),
   listProjects: () => request<Project[]>("/projects"),
@@ -314,9 +435,9 @@ export const api = {
     request<Project>(`/projects/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
   listWorkOrders: (projectId: string, options: ListOptions = {}) =>
     request<ListPage<WorkOrder> | WorkOrder[]>(`${servicePath("field", projectId)}/work-orders${listQuery(options)}`).then(normalizeListPage),
-  createWorkOrder: (projectId: string, input: Pick<WorkOrder, "activity" | "location"> & Partial<Pick<WorkOrder, "crew" | "planned_quantity" | "unit">>) =>
+  createWorkOrder: (projectId: string, input: WorkOrderInput) =>
     request<WorkOrder>(`${servicePath("field", projectId)}/work-orders`, { method: "POST", body: JSON.stringify(input) }),
-  updateWorkOrder: (projectId: string, id: string, input: Pick<WorkOrder, "status">) =>
+  updateWorkOrder: (projectId: string, id: string, input: Partial<WorkOrderInput> & Partial<Pick<WorkOrder, "status">>) =>
     request<WorkOrder>(`${servicePath("field", projectId)}/work-orders/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
   updateWorkOrderQuantity: (projectId: string, id: string, actual_quantity: number) =>
     request<WorkOrder>(`${servicePath("field", projectId)}/work-orders/${id}/quantity`, { method: "POST", body: JSON.stringify({ actual_quantity }) }),
@@ -326,16 +447,60 @@ export const api = {
   listCostLedger: (projectId: string) => request<Array<Record<string, unknown>>>(`/cost/projects/${projectId}/cost-ledger`),
   getCostReport: (projectId: string) => request<Array<Record<string, unknown>>>(`/cost/projects/${projectId}/cost-report`),
   listCommitments: (projectId: string) => request<Array<Record<string, unknown>>>(`/cost/projects/${projectId}/commitments`),
+  listBoq: (projectId: string) => request<Array<Record<string, unknown>>>(`/resources/projects/${projectId}/boq`),
+  createBoqItem: (projectId: string, input: { item_no: string; description: string; qty: number; rate: number; wbs_node_id?: string | null; cost_code_id?: string | null; unit_id?: string | null }) =>
+    request<Record<string, unknown>>(`/resources/projects/${projectId}/boq`, { method: "POST", body: JSON.stringify(input) }),
+  deleteBoqItem: (projectId: string, id: string) => request<null>(`/resources/projects/${projectId}/boq/${id}`, { method: "DELETE" }),
+  listMaterialRequirements: (projectId: string) => request<Array<Record<string, unknown>>>(`/resources/projects/${projectId}/material-requirements`),
+  createMaterialRequirement: (projectId: string, input: { material_id?: string | null; boq_item_id?: string | null; activity_id?: string | null; qty: number; need_by?: string | null }) =>
+    request<Record<string, unknown>>(`/resources/projects/${projectId}/material-requirements`, { method: "POST", body: JSON.stringify(input) }),
+  getMaterialShortages: (projectId: string) => request<Array<Record<string, unknown>>>(`/resources/projects/${projectId}/material-requirements/shortage`),
+  listRequisitions: (projectId: string) => request<Array<Record<string, unknown>>>(`/resources/projects/${projectId}/requisitions`),
+  createRequisition: (projectId: string, input: { need_by?: string | null; lines: Array<Record<string, unknown>> }) =>
+    request<Record<string, unknown>>(`/resources/projects/${projectId}/requisitions`, { method: "POST", body: JSON.stringify(input) }),
+  commandRequisition: (projectId: string, id: string, command: "submit" | "approve" | "reject" | "convert-to-po", body?: Record<string, unknown>) =>
+    request<Record<string, unknown>>(`/resources/projects/${projectId}/requisitions/${id}/${command}`, { method: "POST", body: body ? JSON.stringify(body) : undefined }),
+  listPurchaseOrderLines: (projectId: string, poId: string) => request<Array<Record<string, unknown>>>(`/resources/projects/${projectId}/purchase-orders/${poId}/lines`),
+  createPurchaseOrderLine: (projectId: string, poId: string, input: Record<string, unknown>) =>
+    request<Record<string, unknown>>(`/resources/projects/${projectId}/purchase-orders/${poId}/lines`, { method: "POST", body: JSON.stringify(input) }),
+  approvePurchaseOrder: (projectId: string, poId: string) =>
+    request<Record<string, unknown>>(`/resources/projects/${projectId}/purchase-orders/${poId}/approve`, { method: "POST" }),
+  listStores: (projectId: string) => request<Array<Record<string, unknown>>>(`/resources/projects/${projectId}/stores`),
+  createStore: (projectId: string, input: { code: string; name: string }) =>
+    request<Record<string, unknown>>(`/resources/projects/${projectId}/stores`, { method: "POST", body: JSON.stringify(input) }),
+  listStock: (projectId: string) => request<Array<Record<string, unknown>>>(`/resources/projects/${projectId}/stock`),
+  postStockMovement: (projectId: string, movement: "issue" | "transfer" | "return" | "adjust" | "receipt", input: Record<string, unknown>) =>
+    request<Record<string, unknown>>(`/resources/projects/${projectId}/stock/${movement}`, { method: "POST", body: JSON.stringify(input) }),
+  listGoodsReceipts: (projectId: string) => request<Array<Record<string, unknown>>>(`/resources/projects/${projectId}/goods-receipts`),
+  createGoodsReceipt: (projectId: string, input: Record<string, unknown>) =>
+    request<Record<string, unknown>>(`/resources/projects/${projectId}/goods-receipts`, { method: "POST", body: JSON.stringify(input) }),
+  postGoodsReceipt: (projectId: string, id: string) =>
+    request<Record<string, unknown>>(`/resources/projects/${projectId}/goods-receipts/${id}/post`, { method: "POST" }),
+  listSubcontracts: (projectId: string) => request<Array<Record<string, unknown>>>(`/resources/projects/${projectId}/subcontracts`),
+  getLegacyStockMismatches: (projectId: string) => request<Array<Record<string, unknown>>>(`/resources/projects/${projectId}/legacy-stock-mismatches`),
+  createSubcontract: (projectId: string, input: Record<string, unknown>) =>
+    request<Record<string, unknown>>(`/resources/projects/${projectId}/subcontracts`, { method: "POST", body: JSON.stringify(input) }),
+  setSubcontractCostCode: (projectId: string, id: string, costCodeId: string) =>
+    request<Row>(`/resources/projects/${projectId}/subcontracts/${id}/cost-code`, { method: "PUT", body: JSON.stringify({ cost_code_id: costCodeId }) }),
+  listConstraints: (projectId: string) => request<Row[]>(`/field/projects/${projectId}/constraints`),
+  createConstraint: (projectId: string, input: { work_order_id: string; type: string; description: string; source_entity?: "inspections" | "site_issues" | null; source_id?: string | null; due_date?: string | null }) =>
+    request<Row>(`/field/projects/${projectId}/constraints`, { method: "POST", body: JSON.stringify(input) }),
+  commandConstraint: (projectId: string, id: string, command: "clear" | "reopen") =>
+    request<Row>(`/field/projects/${projectId}/constraints/${id}/${command}`, { method: "POST" }),
+  listUnpricedLines: (projectId: string) => request<Row[]>(`/field/projects/${projectId}/daily-logs/unpriced`),
+  postMissingCosts: (projectId: string) =>
+    request<{ posted: number; still_missing: number; warnings: string[] }>(`/field/projects/${projectId}/daily-logs/post-missing-costs`, { method: "POST" }),
   listLabourRates: () => request<Array<Record<string, unknown>>>("/cost/company/labour-rates"),
   listEquipmentRates: () => request<Array<Record<string, unknown>>>("/cost/company/equipment-rates"),
   getProjectSettings: (projectId: string) => request<ProjectSettings>(`/projects/${projectId}/settings`),
   saveProjectSettings: (projectId: string, input: Pick<ProjectSettings, "name" | "timezone" | "currency" | "notes">) =>
     request<ProjectSettings>(`/projects/${projectId}/settings`, { method: "PUT", body: JSON.stringify(input) }),
   listProjectMemberships: (projectId: string) => request<ProjectMembership[]>(`/projects/${projectId}/memberships`),
-  addProjectMembership: (projectId: string, input: { email: string; role: ProjectRole }) =>
+  listProjectPeople: (projectId: string) => request<Array<{ id: string; email: string; full_name: string }>>(`/projects/${projectId}/people`),
+  addProjectMembership: (projectId: string, input: { email?: string; user_id?: string; role_key: string }) =>
     request<ProjectMembership>(`/projects/${projectId}/memberships`, { method: "POST", body: JSON.stringify(input) }),
-  updateProjectMembership: (projectId: string, membershipId: string, role: ProjectRole) =>
-    request<ProjectMembership>(`/projects/${projectId}/memberships/${membershipId}`, { method: "PATCH", body: JSON.stringify({ role }) }),
+  updateProjectMembership: (projectId: string, membershipId: string, roleKey: string) =>
+    request<ProjectMembership>(`/projects/${projectId}/memberships/${membershipId}`, { method: "PATCH", body: JSON.stringify({ role_key: roleKey }) }),
   deleteProjectMembership: (projectId: string, membershipId: string) =>
     request<null>(`/projects/${projectId}/memberships/${membershipId}`, { method: "DELETE" })
 };

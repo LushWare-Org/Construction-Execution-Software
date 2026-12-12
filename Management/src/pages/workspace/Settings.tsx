@@ -1,42 +1,52 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { KeyRound, Mail, Settings as SettingsIcon, ShieldCheck, UserRound } from "lucide-react";
-import { api, type CompanyRole, type CompanySettings, type CompanyUser, type ProjectMembership, type ProjectRole, type ProjectSettings } from "../../lib/api";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { KeyRound, Mail, Pencil, Settings as SettingsIcon, ShieldCheck, UserRound } from "lucide-react";
+import { api, type CompanyRole, type CompanySettings, type CompanyUser, type ProjectMembership, type ProjectSettings } from "../../lib/api";
 import { changePassword } from "../../lib/auth";
 import { cache } from "../../lib/cache";
-import { ModuleFrame, Pagination, Panel, TabBar, primaryButtonClass, usePage } from "./modules/components";
+import { Dialog, ModuleFrame, Pagination, Panel, TableToolbar, TabBar, primaryButtonClass, takeRemembered, usePage } from "./modules/components";
 import type { ModulePageProps } from "./modules/types";
 
 const tabs = ["Profile", "Company", "Users", "Project team", "Roles & permissions", "Project configuration"];
-const roles: ProjectRole[] = ["owner", "manager", "contributor", "viewer"];
-const roleLabel: Record<ProjectRole, string> = { owner: "Owner", manager: "Manager", contributor: "Contributor", viewer: "Viewer" };
-const permissions: Array<{ role: ProjectRole; view: boolean; edit: boolean; manage: boolean; scope: string }> = [
-  { role: "owner", view: true, edit: true, manage: true, scope: "Full control of the project, settings and members. A project always keeps at least one owner" },
-  { role: "manager", view: true, edit: true, manage: true, scope: "Same access as owner: runs the project, manages members and settings" },
-  { role: "contributor", view: true, edit: true, manage: false, scope: "Adds and updates records, cannot delete key records or manage members" },
-  { role: "viewer", view: true, edit: false, manage: false, scope: "Read-only access to every module" }
-];
+type JobRole = { id: string; key: string; name: string };
+const jobDuties: Record<string, { does: string; approves: string }> = {
+  company_admin: { does: "Sets up company lists (materials, workers, plant, suppliers), users and rates.", approves: "Everything, on every project." },
+  project_manager: { does: "Runs the project: team, WBS, schedule, budget and work orders.", approves: "Requisitions, purchase orders, subcontract claims, reopening work orders." },
+  planner: { does: "Builds the WBS and schedule, links activities and watches the critical path.", approves: "—" },
+  site_engineer: { does: "Issues and tracks work orders, checks the foremen's daily logs.", approves: "Daily logs and timesheets." },
+  foreman: { does: "Fills in the daily log for the crew: work done, hours, plant, materials, delays.", approves: "— (submits only)" },
+  qa_qc: { does: "Raises inspections, punch items and NCRs.", approves: "Inspections." },
+  procurement: { does: "Turns approved requisitions into purchase orders and follows up suppliers.", approves: "—" },
+  storekeeper: { does: "Receives deliveries into the store, issues and transfers stock.", approves: "Posting goods receipts." },
+  cost_controller: { does: "Keeps the budget, watches committed and actual cost and the cost report.", approves: "—" },
+  viewer: { does: "Reads everything on the project.", approves: "—" }
+};
 
 const inputClass = "rounded border border-slate-300 bg-white px-3 py-2 text-sm font-normal disabled:bg-slate-50 disabled:text-slate-500";
 const labelClass = "grid gap-1 text-xs font-semibold text-slate-700";
 const thClass = "bg-slate-50 px-3 py-2 text-xs font-bold uppercase tracking-wide text-slate-500";
 const empty = (text: string) => <p className="p-8 text-center text-xs text-slate-500">{text}</p>;
 
-export function Settings({ projectLabel, selectedProjectId, settingsTab, settingsRequest, user }: ModulePageProps) {
-  const [tab, setTab] = useState(settingsTab && tabs.includes(settingsTab) ? settingsTab : "Profile");
+export function Settings({ projectLabel, projects, selectedProjectId, settingsTab, settingsRequest, user, access }: ModulePageProps) {
+  const [savedTab, setTab] = useState(() => takeRemembered("tab.settings") ?? "Profile");
+  const tab = tabs.includes(savedTab) ? savedTab : "Profile";
   const [settings, setSettings] = useState<ProjectSettings | null>(null);
   const [companySettings, setCompanySettings] = useState<CompanySettings | null>(null);
   const [memberships, setMemberships] = useState<ProjectMembership[]>([]);
   const [companyUsers, setCompanyUsers] = useState<CompanyUser[]>([]);
   const [companyRoles, setCompanyRoles] = useState<CompanyRole[]>([]);
+  const [jobRoles, setJobRoles] = useState<JobRole[]>([]);
   const [canManage, setCanManage] = useState(false);
   const [canManageCompany, setCanManageCompany] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const seenRequest = useRef(settingsRequest);
   useEffect(() => {
+    if (settingsRequest === seenRequest.current) return;
+    seenRequest.current = settingsRequest;
     if (settingsTab && tabs.includes(settingsTab)) setTab(settingsTab);
-  }, [settingsTab, settingsRequest]);
+  }, [settingsTab, settingsRequest, setTab]);
 
   useEffect(() => {
     let cancelled = false;
@@ -53,6 +63,7 @@ export function Settings({ projectLabel, selectedProjectId, settingsTab, setting
     setSettings(cached?.settings ?? null); setMemberships(cached?.memberships ?? []); setCanManage(Boolean(cached?.memberships)); setError(null); setNotice(null);
     if (!selectedProjectId) return;
     setLoading(!cached);
+    api.listProjectRoles(selectedProjectId).then((value) => { if (!cancelled) setJobRoles(value); }).catch(() => { if (!cancelled) setJobRoles([]); });
     Promise.allSettled([api.getProjectSettings(selectedProjectId), api.listProjectMemberships(selectedProjectId)])
       .then(([projectSettings, projectMemberships]) => {
         if (cancelled) return;
@@ -85,7 +96,7 @@ export function Settings({ projectLabel, selectedProjectId, settingsTab, setting
     {notice && <div role="status" className="rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">{notice}</div>}
     <Panel title="System Configuration" icon={SettingsIcon}>
       <TabBar tabs={tabs} active={tab} onChange={selectTab} />
-      {tab === "Profile" && <ProfileTab user={user} projectLabel={projectLabel} projectRole={!selectedProjectId ? "—" : myMembership ? roleLabel[myMembership.role] : "Member"}
+      {tab === "Profile" && <ProfileTab user={user} projectLabel={projectLabel} projectRole={!selectedProjectId ? "—" : access?.role_name ?? myMembership?.role_name ?? myMembership?.role ?? "Member"}
         onChangePassword={(current, next) => run(() => changePassword(current, next), "Password changed. Other devices have been signed out.")} />}
       {tab === "Company" && (companySettings
         ? <CompanyTab key={companySettings.updated_at} settings={companySettings} readOnly={!canManageCompany}
@@ -99,6 +110,10 @@ export function Settings({ projectLabel, selectedProjectId, settingsTab, setting
         : <CompanyUsersTab
             users={companyUsers}
             roles={companyRoles}
+            projects={projects}
+            jobRoles={jobRoles}
+            defaultProjectId={selectedProjectId}
+            currentEmail={user?.email}
             onLoad={() => run(async () => {
               const [roles, users] = await Promise.all([api.listCompanyRoles(), api.listCompanyUsers()]);
               setCompanyRoles(roles); setCompanyUsers(users);
@@ -106,7 +121,8 @@ export function Settings({ projectLabel, selectedProjectId, settingsTab, setting
             onCreate={(input) => run(async () => {
               const created = await api.createCompanyUser(input);
               setCompanyUsers((current) => [...current, created].sort((a, b) => (a.full_name || a.email).localeCompare(b.full_name || b.email)));
-            }, `${input.email} created`)}
+              if (input.project_id && input.project_id === selectedProjectId) setMemberships(await api.listProjectMemberships(selectedProjectId));
+            }, input.project_id ? `${input.email} created and added to ${projects.find((project) => project.id === input.project_id)?.name ?? "the project"}` : `${input.email} created`)}
             onUpdate={(id, input, success) => run(async () => {
               const updated = await api.updateCompanyUser(id, input);
               setCompanyUsers((current) => current.map((item) => item.id === updated.id ? updated : item));
@@ -114,20 +130,23 @@ export function Settings({ projectLabel, selectedProjectId, settingsTab, setting
             onResetPassword={(id, password) => run(async () => {
               await api.resetCompanyUserPassword(id, password);
             }, "Password reset. Other sessions have been signed out.")} />)}
-      {tab === "Project team" && needsProject(!canManage ? empty("Only project owners and managers can view and manage project members.") : <UsersTab memberships={memberships}
+      {tab === "Project team" && needsProject(!canManage ? empty("Only the project manager can view and manage project members.") : <UsersTab projectId={selectedProjectId} memberships={memberships} roles={jobRoles} currentEmail={user?.email}
         onAdd={(email, role) => run(async () => {
-          const created = await api.addProjectMembership(selectedProjectId, { email, role });
+          const created = await api.addProjectMembership(selectedProjectId, { email, role_key: role });
           setMemberships((current) => [...current, created]);
+          setCompanyUsers([]);
         }, `${email} added to ${projectLabel}`)}
         onChangeRole={(membership, role) => run(async () => {
           const updated = await api.updateProjectMembership(selectedProjectId, membership.id, role);
           setMemberships((current) => current.map((item) => item.id === updated.id ? updated : item));
-        }, `${membership.user.email} is now ${roleLabel[role]}`)}
+          setCompanyUsers([]);
+        }, `${membership.user.email} is now ${jobRoles.find((item) => item.key === role)?.name ?? role}`)}
         onRemove={(membership) => { if (window.confirm(`Remove ${membership.user.email} from ${projectLabel}?`)) void run(async () => {
           await api.deleteProjectMembership(selectedProjectId, membership.id);
           setMemberships((current) => current.filter((item) => item.id !== membership.id));
+          setCompanyUsers([]);
         }, `${membership.user.email} removed`); }} />)}
-      {tab === "Roles & permissions" && <RolesTab memberships={memberships} showCounts={canManage} />}
+      {tab === "Roles & permissions" && <RolesTab roles={jobRoles} memberships={memberships} showCounts={canManage} />}
       {tab === "Project configuration" && needsProject(settings && <ConfigurationTab key={settings.project_id} settings={settings} readOnly={!canManage}
         onSave={(input) => run(async () => { setSettings(await api.saveProjectSettings(selectedProjectId, input)); }, "Project settings saved")} />)}
     </Panel>
@@ -227,11 +246,15 @@ function ProfileTab({ user, projectLabel, projectRole, onChangePassword }: {
   </div>;
 }
 
-function CompanyUsersTab({ users, roles, onLoad, onCreate, onUpdate, onResetPassword }: {
+function CompanyUsersTab({ users, roles, projects, jobRoles, defaultProjectId, currentEmail, onLoad, onCreate, onUpdate, onResetPassword }: {
   users: CompanyUser[];
+  currentEmail?: string;
   roles: CompanyRole[];
+  projects: ModulePageProps["projects"];
+  jobRoles: JobRole[];
+  defaultProjectId: string;
   onLoad: () => Promise<boolean>;
-  onCreate: (input: { email: string; full_name: string; password: string; role_key: string }) => Promise<boolean>;
+  onCreate: (input: { email: string; full_name: string; password: string; role_key: string; project_id?: string; project_role_key?: string }) => Promise<boolean>;
   onUpdate: (id: string, input: { full_name?: string; is_active?: boolean; role_key?: string }, success: string) => Promise<boolean>;
   onResetPassword: (id: string, password: string) => Promise<boolean>;
 }) {
@@ -239,7 +262,23 @@ function CompanyUsersTab({ users, roles, onLoad, onCreate, onUpdate, onResetPass
   const [fullName, setFullName] = useState("");
   const [password, setPassword] = useState("");
   const [roleKey, setRoleKey] = useState("member");
+  const [projectId, setProjectId] = useState(defaultProjectId);
+  const [projectRoleKey, setProjectRoleKey] = useState("site_engineer");
   const [creating, setCreating] = useState(false);
+  const [showCreate, setShowCreate] = useState(false);
+  const [search, setSearch] = useState("");
+  const [roleFilter, setRoleFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [editing, setEditing] = useState<CompanyUser | null>(null);
+  const isMe = (value: string) => Boolean(currentEmail) && value.toLowerCase() === currentEmail?.toLowerCase();
+  const roleOptions = jobRoles.length ? jobRoles : Object.keys(jobDuties).filter((key) => key !== "company_admin").map((key) => ({ id: key, key, name: key.replaceAll("_", " ") }));
+  const filteredUsers = users.filter((user) => {
+    const roleKeyValue = user.company_roles[0]?.key ?? "member";
+    const locked = Boolean(user.locked_until && new Date(user.locked_until) > new Date());
+    const status = !user.is_active ? "Inactive" : locked ? "Locked" : "Active";
+    return (!roleFilter || roleKeyValue === roleFilter) && (!statusFilter || status === statusFilter) && `${user.full_name ?? ""} ${user.email}`.toLowerCase().includes(search.toLowerCase());
+  });
+  const { rows: pageUsers, ...paging } = usePage(filteredUsers, `${search}|${roleFilter}|${statusFilter}`);
 
   useEffect(() => {
     if (users.length === 0) void onLoad();
@@ -248,106 +287,236 @@ function CompanyUsersTab({ users, roles, onLoad, onCreate, onUpdate, onResetPass
   async function submit(event: FormEvent) {
     event.preventDefault();
     setCreating(true);
-    const created = await onCreate({ email: email.trim(), full_name: fullName.trim(), password, role_key: roleKey });
+    const created = await onCreate({
+      email: email.trim(), full_name: fullName.trim(), password, role_key: roleKey,
+      ...(projectId ? { project_id: projectId, project_role_key: projectRoleKey } : {})
+    });
     setCreating(false);
-    if (created) { setEmail(""); setFullName(""); setPassword(""); setRoleKey("member"); }
+    if (created) { setShowCreate(false); setEmail(""); setFullName(""); setPassword(""); setRoleKey("member"); }
   }
 
   return <>
-    <form onSubmit={submit} className="grid gap-3 border-b border-slate-100 p-4 lg:grid-cols-[minmax(180px,1fr)_minmax(220px,1fr)_minmax(180px,1fr)_minmax(180px,.7fr)_auto] lg:items-end">
-      <label className={labelClass}>Full name<input required value={fullName} onChange={(event) => setFullName(event.target.value)} className={inputClass} /></label>
-      <label className={labelClass}>Email address<input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} className={inputClass} /></label>
-      <label className={labelClass}>Initial password<input type="password" required minLength={10} maxLength={200} value={password} onChange={(event) => setPassword(event.target.value)} className={inputClass} /></label>
-      <label className={labelClass}>Company role
-        <select value={roleKey} onChange={(event) => setRoleKey(event.target.value)} className={inputClass}>
-          <option value="member">Member</option>
-          {roles.map((role) => <option key={role.id} value={role.key}>{role.name}</option>)}
-        </select>
-      </label>
-      <button type="submit" disabled={creating} className={`${primaryButtonClass} disabled:opacity-60`}><UserRound size={14} />Create user</button>
-    </form>
-    <div className="overflow-x-auto"><table className="w-full min-w-[760px] border-collapse text-left">
-      <thead><tr>{["User", "Email", "Company role", "Status", "Actions"].map((heading) => <th key={heading} className={thClass}>{heading}</th>)}</tr></thead>
-      <tbody>{users.map((user) => {
+    <div className="grid gap-2 border-b border-slate-100 p-3 sm:flex sm:flex-wrap sm:items-center">
+      <TableToolbar
+        search={search}
+        onSearch={setSearch}
+        placeholder="Search name or email…"
+        filterValue={roleFilter}
+        onFilterChange={setRoleFilter}
+        filterOptions={[{ value: "member", label: "Member" }, ...roles.map((role) => ({ value: role.key, label: role.name }))]}
+        filterLabel="All company roles"
+      />
+      <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} className="h-9 rounded border border-slate-300 bg-white px-2 text-xs font-semibold text-slate-600" aria-label="Filter user status">
+        <option value="">All statuses</option><option>Active</option><option>Locked</option><option>Inactive</option>
+      </select>
+      <button type="button" onClick={() => setShowCreate(true)} className={`${primaryButtonClass} sm:ml-auto`}><UserRound size={14} />Create user</button>
+    </div>
+    <div className="overflow-x-auto"><table className="w-full min-w-[900px] border-collapse text-left">
+      <thead><tr>{["User", "Email", "Company role", "Projects", "Status", "Actions"].map((heading) => <th key={heading} className={thClass}>{heading}</th>)}</tr></thead>
+      <tbody>{pageUsers.map((user) => {
         const roleKeyValue = user.company_roles[0]?.key ?? "member";
         const locked = Boolean(user.locked_until && new Date(user.locked_until) > new Date());
         return <tr key={user.id} className="border-t border-slate-100 hover:bg-slate-50">
-          <td className="px-3 py-2 text-sm font-semibold text-slate-800">{user.full_name || "Unnamed user"}</td>
+          <td className="px-3 py-2 text-sm font-semibold text-slate-800">{user.full_name || "Unnamed user"}{isMe(user.email) && <YouTag />}</td>
           <td className="px-3 py-2 text-sm text-slate-600">{user.email}</td>
-          <td className="px-3 py-2"><select aria-label={`Company role of ${user.email}`} value={roleKeyValue} onChange={(event) => void onUpdate(user.id, { role_key: event.target.value }, `${user.email} role updated`)} className="rounded border border-slate-300 bg-white px-2 py-1 text-xs">
-            <option value="member">Member</option>
-            {roles.map((role) => <option key={role.id} value={role.key}>{role.name}</option>)}
-          </select></td>
+          <td className="px-3 py-2"><span className={`inline-flex rounded px-2 py-1 text-xs font-semibold ${roleKeyValue === "company_admin" ? "bg-blue-50 text-blue-700" : "bg-slate-100 text-slate-700"}`}>{user.company_roles[0]?.name ?? "Member"}</span></td>
+          <td className="px-3 py-2">{roleKeyValue === "company_admin"
+            ? <span className="text-xs text-slate-500">All projects</span>
+            : user.projects.length === 0
+              ? <span className="text-xs text-slate-400">None</span>
+              : <div className="flex flex-wrap gap-1">{user.projects.map((item) => <span key={item.project_id} className="rounded bg-slate-100 px-2 py-0.5 text-[11px] text-slate-700"><strong className="font-semibold">{item.project_name}</strong> · {item.role_name ?? "Member"}</span>)}</div>}</td>
           <td className="px-3 py-2"><span className={`inline-flex rounded px-2 py-1 text-xs font-bold ring-1 ring-inset ${user.is_active ? locked ? "bg-amber-50 text-amber-700 ring-amber-600/15" : "bg-emerald-50 text-emerald-700 ring-emerald-600/15" : "bg-slate-100 text-slate-600 ring-slate-500/15"}`}>{user.is_active ? locked ? "Locked" : "Active" : "Inactive"}</span></td>
           <td className="px-3 py-2"><div className="flex justify-end gap-3">
-            <button type="button" onClick={() => {
-              const nextPassword = window.prompt(`Enter a new password for ${user.email}. It must be at least 10 characters.`);
-              if (nextPassword !== null) {
-                if (nextPassword.length < 10) window.alert("Password must be at least 10 characters.");
-                else void onResetPassword(user.id, nextPassword);
-              }
-            }} className="text-xs font-bold text-blue-700 hover:text-blue-900">Reset password</button>
-            <button type="button" onClick={() => {
+            <button type="button" onClick={() => setEditing(user)} className="inline-flex items-center gap-1 text-xs font-bold text-blue-700 hover:text-blue-900"><Pencil size={12} />Edit</button>
+            {!isMe(user.email) && <button type="button" onClick={() => {
               if (window.confirm(`${user.is_active ? "Deactivate" : "Activate"} ${user.email}?`)) void onUpdate(user.id, { is_active: !user.is_active }, `${user.email} ${user.is_active ? "deactivated" : "activated"}`);
-            }} className={`text-xs font-bold ${user.is_active ? "text-red-600 hover:text-red-800" : "text-emerald-700 hover:text-emerald-900"}`}>{user.is_active ? "Deactivate" : "Activate"}</button>
+            }} className={`text-xs font-bold ${user.is_active ? "text-red-600 hover:text-red-800" : "text-emerald-700 hover:text-emerald-900"}`}>{user.is_active ? "Deactivate" : "Activate"}</button>}
           </div></td>
         </tr>;
       })}</tbody>
-    </table>{users.length === 0 && empty("No company users found.")}</div>
+    </table>{filteredUsers.length === 0 && empty(search || roleFilter || statusFilter ? "No users match your filters." : "No company users found.")}</div>
+    <Pagination {...paging} />
+    {showCreate && <Dialog title="Create company user" eyebrow="USER MANAGEMENT" onClose={() => setShowCreate(false)} onSubmit={submit} submitLabel="Create user" busy={creating}>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className={labelClass}>Full name<input required value={fullName} onChange={(event) => setFullName(event.target.value)} className={inputClass} /></label>
+        <label className={labelClass}>Email address<input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} className={inputClass} /></label>
+        <label className={`${labelClass} sm:col-span-2`}>Initial password<input type="password" required minLength={10} maxLength={200} value={password} onChange={(event) => setPassword(event.target.value)} className={inputClass} /></label>
+        <label className={labelClass}>Company role<select value={roleKey} onChange={(event) => setRoleKey(event.target.value)} className={inputClass}><option value="member">Member</option>{roles.map((role) => <option key={role.id} value={role.key}>{role.name}</option>)}</select></label>
+        <label className={labelClass}>Add to project<select value={projectId} onChange={(event) => setProjectId(event.target.value)} className={inputClass}><option value="">Not now</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
+        <label className={`${labelClass} sm:col-span-2`}>Job role<select value={projectRoleKey} disabled={!projectId} onChange={(event) => setProjectRoleKey(event.target.value)} className={inputClass}>{roleOptions.map((role) => <option key={role.key} value={role.key}>{role.name}</option>)}</select></label>
+      </div>
+    </Dialog>}
+    {editing && <EditUserDialog user={editing} roles={roles} self={isMe(editing.email)} onClose={() => setEditing(null)} onUpdate={onUpdate} onResetPassword={onResetPassword} />}
   </>;
 }
 
-function UsersTab({ memberships, onAdd, onChangeRole, onRemove }: {
-  memberships: ProjectMembership[];
-  onAdd: (email: string, role: ProjectRole) => Promise<boolean>;
-  onChangeRole: (membership: ProjectMembership, role: ProjectRole) => Promise<boolean>;
-  onRemove: (membership: ProjectMembership) => void;
+function YouTag() {
+  return <span className="ml-2 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold uppercase text-blue-700">You</span>;
+}
+
+function EditUserDialog({ user, roles, self, onClose, onUpdate, onResetPassword }: {
+  user: CompanyUser;
+  roles: CompanyRole[];
+  self: boolean;
+  onClose: () => void;
+  onUpdate: (id: string, input: { full_name?: string; is_active?: boolean; role_key?: string }, success: string) => Promise<boolean>;
+  onResetPassword: (id: string, password: string) => Promise<boolean>;
 }) {
-  const [email, setEmail] = useState("");
-  const [role, setRole] = useState<ProjectRole>("viewer");
-  const { rows, ...paging } = usePage(memberships);
+  const startRole = user.company_roles[0]?.key ?? "member";
+  const [fullName, setFullName] = useState(user.full_name ?? "");
+  const [roleKey, setRoleKey] = useState(startRole);
+  const [active, setActive] = useState(user.is_active);
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (await onAdd(email.trim(), role)) { setEmail(""); setRole("viewer"); }
+    if (password && password.length < 10) { setError("The new password must be at least 10 characters."); return; }
+    const changes: { full_name?: string; is_active?: boolean; role_key?: string } = {};
+    if (fullName.trim() !== (user.full_name ?? "")) changes.full_name = fullName.trim();
+    if (!self && roleKey !== startRole) changes.role_key = roleKey;
+    if (!self && active !== user.is_active) changes.is_active = active;
+    setBusy(true); setError(null);
+    let ok = true;
+    if (Object.keys(changes).length) ok = await onUpdate(user.id, changes, `${user.email} updated`);
+    if (ok && password) ok = await onResetPassword(user.id, password);
+    setBusy(false);
+    if (ok) onClose();
+  }
+
+  return <Dialog title={`Edit ${user.full_name || user.email}`} eyebrow="USER MANAGEMENT" onClose={onClose} onSubmit={submit} submitLabel="Save changes" busy={busy} wide={false} error={error}>
+    <div className="grid gap-3">
+      {self && <p className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">This is your own login. You can change your name, but not your own role or status. Another company admin has to do that.</p>}
+      <label className={labelClass}>Email address<input value={user.email} disabled className={inputClass} /></label>
+      <label className={labelClass}>Full name<input required value={fullName} onChange={(event) => setFullName(event.target.value)} className={inputClass} /></label>
+      <label className={labelClass}>Company role<select value={roleKey} disabled={self} onChange={(event) => setRoleKey(event.target.value)} className={inputClass}><option value="member">Member</option>{roles.map((role) => <option key={role.id} value={role.key}>{role.name}</option>)}</select>
+        <small className="font-normal text-slate-500">A company admin sees and manages every project. A member only sees the projects they are added to.</small></label>
+      <label className={labelClass}>Status<select value={active ? "active" : "inactive"} disabled={self} onChange={(event) => setActive(event.target.value === "active")} className={inputClass}><option value="active">Active — can sign in</option><option value="inactive">Inactive — cannot sign in</option></select></label>
+      <label className={labelClass}>New password (optional)<input type="password" autoComplete="new-password" maxLength={200} placeholder="Leave empty to keep the current password" value={password} onChange={(event) => setPassword(event.target.value)} className={inputClass} />
+        <small className="font-normal text-slate-500">At least 10 characters. Their other sessions are signed out.</small></label>
+    </div>
+  </Dialog>;
+}
+
+function UsersTab({ projectId, memberships, roles, currentEmail, onAdd, onChangeRole, onRemove }: {
+  projectId: string;
+  currentEmail?: string;
+  memberships: ProjectMembership[];
+  roles: JobRole[];
+  onAdd: (email: string, roleKey: string) => Promise<boolean>;
+  onChangeRole: (membership: ProjectMembership, roleKey: string) => Promise<boolean>;
+  onRemove: (membership: ProjectMembership) => void;
+}) {
+  const [email, setEmail] = useState("");
+  const [role, setRole] = useState("site_engineer");
+  const [people, setPeople] = useState<Array<{ id: string; email: string; full_name: string }>>([]);
+  const [adding, setAdding] = useState(false);
+  const [search, setSearch] = useState("");
+  const [roleFilter, setRoleFilter] = useState("");
+  const [editing, setEditing] = useState<ProjectMembership | null>(null);
+  const isMe = (value: string) => Boolean(currentEmail) && value.toLowerCase() === currentEmail?.toLowerCase();
+  const filtered = memberships.filter((membership) => (!roleFilter || membership.role_key === roleFilter) && `${membership.user.full_name ?? ""} ${membership.user.email} ${membership.role_name ?? membership.role ?? ""}`.toLowerCase().includes(search.toLowerCase()));
+  const { rows, ...paging } = usePage(filtered, `${search}|${roleFilter}`);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.listProjectPeople(projectId).then((value) => { if (!cancelled) setPeople(value); }).catch(() => { if (!cancelled) setPeople([]); });
+    return () => { cancelled = true; };
+  }, [projectId, memberships.length]);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (await onAdd(email.trim(), role)) { setEmail(""); setAdding(false); }
   }
 
   return <>
-    <form onSubmit={submit} className="flex flex-wrap items-end gap-2 border-b border-slate-100 p-3">
-      <p className="mr-auto self-center text-xs text-slate-500">Project team access and role assignments</p>
-      <label className={`${labelClass} min-w-56`}>User email<input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} className={inputClass} /></label>
-      <label className={labelClass}>Role<select value={role} onChange={(event) => setRole(event.target.value as ProjectRole)} className={inputClass}>{roles.map((item) => <option key={item} value={item}>{roleLabel[item]}</option>)}</select></label>
-      <button type="submit" className={primaryButtonClass}><UserRound size={14} />Add user</button>
-    </form>
+    <div className="grid gap-2 border-b border-slate-100 p-3 sm:flex sm:flex-wrap sm:items-center">
+      <TableToolbar
+        search={search}
+        onSearch={setSearch}
+        placeholder="Search name or email…"
+        filterValue={roleFilter}
+        onFilterChange={setRoleFilter}
+        filterOptions={roles.map((item) => ({ value: item.key, label: item.name }))}
+        filterLabel="All job roles"
+      />
+      <button type="button" onClick={() => setAdding(true)} className={`${primaryButtonClass} sm:ml-auto`}><UserRound size={14} />Add to project</button>
+    </div>
     <div className="overflow-x-auto"><table className="w-full min-w-[620px] border-collapse text-left">
-      <thead><tr>{["User", "Email", "Role", "Status", ""].map((heading, index) => <th key={index} className={thClass}>{heading}</th>)}</tr></thead>
+      <thead><tr>{["User", "Email", "Job role", "Status", ""].map((heading, index) => <th key={index} className={thClass}>{heading}</th>)}</tr></thead>
       <tbody>{rows.map((membership) => <tr key={membership.id} className="border-t border-slate-100 hover:bg-slate-50">
-        <td className="px-3 py-2 text-sm font-semibold text-slate-800">{membership.user.full_name || "Unnamed user"}</td>
+        <td className="px-3 py-2 text-sm font-semibold text-slate-800">{membership.user.full_name || "Unnamed user"}{isMe(membership.user.email) && <YouTag />}</td>
         <td className="px-3 py-2 text-sm text-slate-600">{membership.user.email}</td>
-        <td className="px-3 py-2"><select aria-label={`Role of ${membership.user.email}`} value={membership.role} onChange={(event) => void onChangeRole(membership, event.target.value as ProjectRole)} className="rounded border border-slate-300 bg-white px-2 py-1 text-xs">{roles.map((item) => <option key={item} value={item}>{roleLabel[item]}</option>)}</select></td>
+        <td className="px-3 py-2">{membership.role_key
+          ? <span className="inline-flex rounded bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-700">{membership.role_name ?? membership.role_key}</span>
+          : <span className="inline-flex rounded bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-700">{membership.role} — old role, pick a job role</span>}</td>
         <td className="px-3 py-2"><span className="inline-flex rounded bg-emerald-50 px-2 py-1 text-xs font-bold text-emerald-700 ring-1 ring-inset ring-emerald-600/15">Active</span></td>
-        <td className="px-3 py-2 text-right"><button type="button" onClick={() => onRemove(membership)} className="text-xs font-bold text-red-600 hover:text-red-800">Remove</button></td>
+        <td className="px-3 py-2"><div className="flex justify-end gap-3">{isMe(membership.user.email)
+          ? <span className="text-xs text-slate-400" title="Another manager or a company admin has to change your own project role.">Your own role</span>
+          : <>
+            <button type="button" onClick={() => setEditing(membership)} className="inline-flex items-center gap-1 text-xs font-bold text-blue-700 hover:text-blue-900"><Pencil size={12} />Edit</button>
+            <button type="button" onClick={() => onRemove(membership)} className="text-xs font-bold text-red-600 hover:text-red-800">Remove</button>
+          </>}</div></td>
       </tr>)}</tbody>
-    </table>{memberships.length === 0 && empty("No project members found.")}</div>
+    </table>{filtered.length === 0 && empty(search || roleFilter ? "No project members match your filters." : "No project members found.")}</div>
     <Pagination {...paging} />
+    {adding && <Dialog title="Add project member" eyebrow="PROJECT TEAM" onClose={() => setAdding(false)} onSubmit={submit} submitLabel="Add to project" wide={false}>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className={`${labelClass} sm:col-span-2`}>Person<input type="email" required list="project-people" placeholder="Type a name or email" value={email} onChange={(event) => setEmail(event.target.value)} className={inputClass} /><datalist id="project-people">{people.map((person) => <option key={person.id} value={person.email}>{person.full_name || person.email}</option>)}</datalist></label>
+        <label className={`${labelClass} sm:col-span-2`}>Job role<select value={role} onChange={(event) => setRole(event.target.value)} className={inputClass}>{roles.map((item) => <option key={item.key} value={item.key}>{item.name}</option>)}</select></label>
+      </div>
+    </Dialog>}
+    {editing && <EditMemberDialog membership={editing} roles={roles} onClose={() => setEditing(null)} onSave={onChangeRole} />}
   </>;
 }
 
-function RolesTab({ memberships, showCounts }: { memberships: ProjectMembership[]; showCounts: boolean }) {
-  const mark = (allowed: boolean) => <span className={`text-xs font-bold ${allowed ? "text-emerald-700" : "text-slate-400"}`}>{allowed ? "Yes" : "No"}</span>;
+function EditMemberDialog({ membership, roles, onClose, onSave }: {
+  membership: ProjectMembership;
+  roles: JobRole[];
+  onClose: () => void;
+  onSave: (membership: ProjectMembership, roleKey: string) => Promise<boolean>;
+}) {
+  const [role, setRole] = useState(membership.role_key ?? roles[0]?.key ?? "");
+  const [busy, setBusy] = useState(false);
+  const duties = jobDuties[role];
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (role === membership.role_key) { onClose(); return; }
+    setBusy(true);
+    const ok = await onSave(membership, role);
+    setBusy(false);
+    if (ok) onClose();
+  }
+
+  return <Dialog title={`Edit ${membership.user.full_name || membership.user.email}`} eyebrow="PROJECT TEAM" onClose={onClose} onSubmit={submit} submitLabel="Save changes" busy={busy} wide={false}>
+    <div className="grid gap-3">
+      <label className={labelClass}>Person<input value={`${membership.user.full_name || "Unnamed user"} · ${membership.user.email}`} disabled className={inputClass} /></label>
+      <label className={labelClass}>Job role on this project<select required value={role} onChange={(event) => setRole(event.target.value)} className={inputClass}>{!membership.role_key && <option value="">{membership.role} (old role — pick a job role)</option>}{roles.map((item) => <option key={item.key} value={item.key}>{item.name}</option>)}</select></label>
+      {duties && <div className="grid gap-1 rounded border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+        <span><strong className="text-slate-700">Does:</strong> {duties.does}</span>
+        <span><strong className="text-slate-700">Approves:</strong> {duties.approves}</span>
+      </div>}
+    </div>
+  </Dialog>;
+}
+
+function RolesTab({ roles, memberships, showCounts }: { roles: JobRole[]; memberships: ProjectMembership[]; showCounts: boolean }) {
+  const list = roles.length ? roles : Object.keys(jobDuties).map((key) => ({ id: key, key, name: key.replaceAll("_", " ") }));
+  const { rows, ...paging } = usePage(list);
   return <>
-    <p className="border-b border-slate-100 p-3 text-xs text-slate-500">What each project role can do. Assign roles in the Users tab.</p>
+    <p className="border-b border-slate-100 p-3 text-xs text-slate-500">What each job role does and approves.</p>
     <div className="overflow-x-auto"><table className="w-full min-w-[760px] border-collapse text-left">
-      <thead><tr>{["Role", "Members", "View", "Add & edit", "Delete & manage members", "Scope"].map((heading) => <th key={heading} className={thClass}>{heading}</th>)}</tr></thead>
-      <tbody>{permissions.map((item) => <tr key={item.role} className="border-t border-slate-100 hover:bg-slate-50">
-        <td className="px-3 py-2 text-sm font-semibold text-slate-800">{roleLabel[item.role]}</td>
-        <td className="px-3 py-2 text-sm text-slate-600">{showCounts ? memberships.filter((membership) => membership.role === item.role).length : "—"}</td>
-        <td className="px-3 py-2">{mark(item.view)}</td>
-        <td className="px-3 py-2">{mark(item.edit)}</td>
-        <td className="px-3 py-2">{mark(item.manage)}</td>
-        <td className="px-3 py-2 text-xs text-slate-600">{item.scope}</td>
+      <thead><tr>{["Job role", "People", "Does", "Approves"].map((heading) => <th key={heading} className={thClass}>{heading}</th>)}</tr></thead>
+      <tbody>{rows.map((item) => <tr key={item.key} className="border-t border-slate-100 align-top hover:bg-slate-50">
+        <td className="px-3 py-2 text-sm font-semibold capitalize text-slate-800">{item.name}</td>
+        <td className="px-3 py-2 text-sm text-slate-600">{showCounts ? memberships.filter((membership) => membership.role_key === item.key).length : "—"}</td>
+        <td className="px-3 py-2 text-xs text-slate-600">{jobDuties[item.key]?.does ?? "Custom role."}</td>
+        <td className="px-3 py-2 text-xs text-slate-600">{jobDuties[item.key]?.approves ?? "—"}</td>
       </tr>)}</tbody>
     </table></div>
+    <Pagination {...paging} />
   </>;
 }
 

@@ -77,12 +77,52 @@ function errorResponse(error: unknown, reply: FastifyReply) {
   throw error;
 }
 
+const crewMembersSchema = z.object({ worker_ids: z.array(z.uuid()).max(500) });
+
 export function registerCompanyRoutes(service: Service) {
   const { app, db, companyContext } = service;
 
-  app.get("/company/:resource", async (request, reply) => {
-    const context = await companyContext(request, reply, "company_resources.view");
+  async function canReadCompanyLists(userId: string) {
+    const allowed = await db.$queryRaw<Array<{ ok: boolean }>>(Prisma.sql`
+      select exists (
+        select 1 from public.user_roles ur join public.role_permissions rp on rp.role_id = ur.role_id
+        where ur.user_id = ${userId}::uuid and rp.permission = 'company_resources.view'
+      ) or exists (
+        select 1 from public.project_memberships pm where pm.user_id = ${userId}::uuid
+      ) as ok
+    `);
+    return Boolean(allowed[0]?.ok);
+  }
+
+  app.get("/company/crew-members", async (request, reply) => {
+    const userId = request.user?.id;
+    if (!userId) return reply.code(401).send({ error: "Missing user context" });
+    if (!await canReadCompanyLists(userId)) return reply.code(403).send({ error: "Insufficient company permissions" });
+    return db.$queryRaw(Prisma.sql`select crew_id, worker_id, role from public.crew_members order by crew_id`);
+  });
+
+  app.put("/company/crews/:id/members", async (request, reply) => {
+    const context = await companyContext(request, reply, "company_resources.edit");
     if (!context) return;
+    const params = z.object({ id: z.uuid() }).safeParse(request.params);
+    const parsed = crewMembersSchema.safeParse(request.body);
+    if (!params.success || !parsed.success) return reply.code(400).send({ error: "Invalid crew members" });
+    const crew = await db.companyCrew.findUnique({ where: { id: params.data.id }, select: { id: true } });
+    if (!crew) return reply.code(404).send({ error: "Crew not found" });
+    const workerIds = [...new Set(parsed.data.worker_ids)];
+    const found = await db.companyWorker.count({ where: { id: { in: workerIds } } });
+    if (found !== workerIds.length) return reply.code(400).send({ error: "One or more workers were not found" });
+    await db.$transaction([
+      db.crewMember.deleteMany({ where: { crew_id: params.data.id, worker_id: { notIn: workerIds } } }),
+      db.crewMember.createMany({ data: workerIds.map((worker_id) => ({ crew_id: params.data.id, worker_id })), skipDuplicates: true })
+    ]);
+    return db.$queryRaw(Prisma.sql`select crew_id, worker_id, role from public.crew_members where crew_id = ${params.data.id}::uuid`);
+  });
+
+  app.get("/company/:resource", async (request, reply) => {
+    const userId = request.user?.id;
+    if (!userId) return reply.code(401).send({ error: "Missing user context" });
+    if (!await canReadCompanyLists(userId)) return reply.code(403).send({ error: "Insufficient company permissions" });
     const params = resourceParamsSchema.safeParse(request.params);
     if (!params.success) return reply.code(404).send({ error: "Resource not found" });
     if (params.data.resource === "cost-codes") {

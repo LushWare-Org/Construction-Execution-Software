@@ -10,5 +10,5 @@ const sections: SectionConfig[] = [
 ];
 
 export function HelpSupport(props: ModulePageProps) {
-  return <EntityPage {...props} title="Help & Support" description="Support requests from the project team." sections={sections} />;
+  return <EntityPage {...props} title="Help & Support" sections={sections} />;
 }

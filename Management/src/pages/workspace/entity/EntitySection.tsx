@@ -11,6 +11,7 @@ export interface SectionConfig {
   entity: EntityKey;
   columns: string[];
   totals?: string[];
+  suggestions?: Record<string, string[]>;
 }
 
 interface CachedSection {
@@ -53,6 +54,7 @@ export function EntitySection({ config, projectId, editing, onEdit }: {
       setNextCursor(cached.nextCursor);
       setRefs(cached.refs);
       setLoading(false);
+      if (cache.isFresh(cacheKey)) return;
     }
     const timer = window.setTimeout(() => {
       Promise.all([
@@ -159,6 +161,6 @@ export function EntitySection({ config, projectId, editing, onEdit }: {
       {!loading && <Pagination {...paging} />}
       {!loading && nextCursor && <div className="flex justify-center border-t border-slate-100 p-3"><button type="button" disabled={loadingMore} onClick={() => void loadMore()} className="rounded border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">{loadingMore ? "Loading…" : "Load more"}</button></div>}
     </Panel>
-    {editing && <RecordForm definition={definition} record={editing === "new" ? null : editing} refs={refs} onCancel={() => onEdit(null)} onSave={save} />}
+    {editing && <RecordForm definition={definition} record={editing === "new" ? null : editing} refs={refs} suggestions={config.suggestions} onCancel={() => onEdit(null)} onSave={save} />}
   </>;
 }
