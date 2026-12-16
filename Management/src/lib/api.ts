@@ -76,6 +76,9 @@ export interface ProjectSettings {
   timezone: string;
   currency: string;
   notes: string;
+  wbs_max_depth: number;
+  work_days: number[];
+  progress_method: ProgressMethod;
   updated_by: string;
   created_at: string | null;
   updated_at: string | null;
@@ -162,8 +165,114 @@ export interface AppNotification {
   created_at: string;
 }
 
+export type ActivityResourceType = "labour" | "equipment" | "material";
+
+export interface ActivityResource {
+  id?: string;
+  resource_type: ActivityResourceType;
+  resource_id: string | null;
+  description: string;
+  quantity: number;
+  unit: string | null;
+  resource_name?: string | null;
+}
+
+export interface ActivityRecord {
+  id: string;
+  activity_code: string;
+  title: string;
+  description: string;
+  wbs_node_id: string | null;
+  wbs_code: string | null;
+  wbs_name: string | null;
+  location_id: string | null;
+  location_code: string | null;
+  location_name: string | null;
+  start_date: string;
+  finish_date: string;
+  duration_days: number;
+  actual_start: string | null;
+  actual_finish: string | null;
+  status: string;
+  percent: number;
+  percent_complete: number | null;
+  work_orders: number;
+  responsible_user_id: string | null;
+  responsible_name: string | null;
+  resources: number;
+  readiness: string;
+  waiting_on: string[];
+  late: boolean;
+  resource_lines?: ActivityResource[];
+  links?: Array<{ id: string; link_type: LinkType; lag_days: number; location_name: string | null; direction: "predecessor" | "successor"; activity_id: string; activity_label: string; activity_status: string }>;
+  hold_points?: HoldPoint[];
+}
+
+export type LinkType = "FS" | "SS" | "FF" | "SF";
+export const LINK_TYPE_LABELS: Record<LinkType, string> = {
+  FS: "Finish to start",
+  SS: "Start to start",
+  FF: "Finish to finish",
+  SF: "Start to finish"
+};
+export const HOLD_POINT_TYPES = ["Inspection", "Approval", "Material", "Drawing", "Permit", "Other"] as const;
+
+export interface HoldPoint {
+  id: string;
+  type: string;
+  description: string;
+  required_for: "start" | "finish";
+  due_date: string | null;
+  status: "Open" | "Cleared";
+  source_entity: string | null;
+  source_title: string | null;
+  work_order_id?: string | null;
+  work_order_code?: string | null;
+}
+
+export interface HoldPointInput {
+  type: typeof HOLD_POINT_TYPES[number];
+  description: string;
+  required_for: "start" | "finish";
+  due_date?: string | null;
+}
+
+export interface ScheduleLink {
+  id: string;
+  predecessor_id: string;
+  successor_id: string;
+  link_type: LinkType;
+  lag_days: number;
+  location_id: string | null;
+  location_name: string | null;
+}
+
+export interface ScheduleLinkInput {
+  link_type?: LinkType;
+  lag_days?: number;
+  location_id?: string | null;
+}
+
+export interface ActivityInput {
+  activity_code?: string;
+  title?: string;
+  description?: string;
+  wbs_node_id?: string | null;
+  location_id?: string | null;
+  start_date?: string;
+  duration_days?: number;
+  actual_start?: string | null;
+  actual_finish?: string | null;
+  percent_complete?: number;
+  responsible_user_id?: string | null;
+  status?: string;
+  resources?: Array<Omit<ActivityResource, "id" | "resource_name">>;
+  override_reason?: string;
+}
+
 export interface ScheduleActivity {
   id: string;
+  activity_code?: string;
   title: string;
   start_date: string;
   finish_date: string;
@@ -181,7 +290,8 @@ export interface ScheduleActivity {
 export interface Schedule {
   project_finish: string | null;
   warning: string | null;
-  links: Array<{ id: string; predecessor_id: string; successor_id: string; lag_days: number }>;
+  work_days?: number[];
+  links: ScheduleLink[];
   activities: ScheduleActivity[];
 }
 
@@ -219,13 +329,97 @@ export interface TreeRecord {
   type: string;
   path: string;
   location_id?: string | null;
+  location_ids?: string[];
   responsible_user_id?: string | null;
+  responsible_department?: string | null;
+  description?: string;
+  priority?: string;
+  remarks?: string;
+  activities?: number;
+  activities_total?: number;
+  progress_percent?: number | null;
+  progress_basis?: ProgressMethod;
+  progress_method?: ProgressMethod;
+  progress_weight?: number | null;
+  status_set?: string;
+  activities_open?: number;
+  activities_completed?: number;
   planned_start?: string | null;
   planned_finish?: string | null;
   status?: string;
   created_at: string;
   updated_at: string;
 }
+
+export interface WbsDetail extends TreeRecord {
+  related: {
+    activities: Array<{ id: string; activity_code: string; title: string; start_date: string; finish_date: string; status: string; percent: number; wbs_code: string; readiness: string; waiting_on: string[] }>;
+    boq_items: Array<{ id: string; item_no: string; description: string; qty: string | number; rate: string | number; amount: string | number; unit: string | null }>;
+    work_orders: Array<{ status: string; count: number }>;
+    documents: Array<{ id: string; secure_url: string; filename: string | null; mime_type: string | null; created_at: string }>;
+    progress_percent: number | null;
+    predecessors: WbsLink[];
+    successors: WbsLink[];
+    internal_links: number;
+    hold_points: Array<{ id: string; type: string; description: string; due_date: string | null; source_entity: string | null; required_for?: string; activity_label?: string | null }>;
+  };
+}
+
+export type ProgressMethod = "duration" | "budget" | "manual";
+export const PROGRESS_METHOD_LABELS: Record<ProgressMethod, string> = {
+  duration: "Planned duration (working days)",
+  budget: "Approved budget value",
+  manual: "Configured weights"
+};
+
+export interface WbsProgressItem {
+  kind: "package" | "activity";
+  id: string;
+  code: string;
+  name: string;
+  status: string;
+  progress: number;
+  weight: number;
+  share: number;
+  activities?: number;
+  budget?: number | null;
+  manual_weight?: number | null;
+  duration_days?: number | null;
+  source?: "work_orders" | "completed" | "manual";
+  work_orders?: Array<{ code: string; activity: string; status: string; planned_quantity: number | null; actual_quantity: number; unit: string | null; approved_logs: number }>;
+}
+
+export interface WbsProgress {
+  id: string;
+  code: string;
+  name: string;
+  progress: number | null;
+  status: string;
+  method: ProgressMethod;
+  basis: ProgressMethod;
+  activities: number;
+  completed: number;
+  items: WbsProgressItem[];
+}
+
+export interface WbsLink {
+  id: string;
+  lag_days: number;
+  link_type?: LinkType;
+  location_name?: string | null;
+  predecessor_started?: boolean;
+  predecessor_id: string;
+  predecessor_title: string;
+  predecessor_status: string;
+  predecessor_wbs: string | null;
+  successor_id: string;
+  successor_title: string;
+  successor_status: string;
+  successor_wbs: string | null;
+}
+
+export interface WbsImpact { children: number; links: Array<{ table: string; label: string; count: number }> }
+export interface WbsHistoryEvent { id: string; event_type: string; changes: Record<string, unknown>; created_at: string; actor: string }
 
 export type AssignmentResourceType = "worker" | "crew" | "equipment" | "supplier" | "subcontractor" | "material";
 export interface ProjectResourceAssignment {
@@ -294,6 +488,10 @@ export interface ProjectMembership {
   user: { email: string; full_name: string };
 }
 
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number, readonly body: Record<string, unknown> | null) { super(message); }
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const send = () => fetch(`${baseUrl}/api${path}`, {
     ...init,
@@ -315,7 +513,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   const body = response.status === 204 ? null : await response.json().catch(() => null);
   if (!response.ok) {
-    throw new Error(body?.error ?? `Request failed (${response.status})`);
+    throw new ApiError(body?.error ?? `Request failed (${response.status})`, response.status, body);
   }
   if ((init.method ?? "GET").toUpperCase() !== "GET" && !path.startsWith("/platform/notifications")) cache.expireAll();
   return body as T;
@@ -376,6 +574,12 @@ export const api = {
     request<TreeRecord>(`/projects/${projectId}/wbs/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
   deleteWbs: (projectId: string, id: string) =>
     request<null>(`/projects/${projectId}/wbs/${id}`, { method: "DELETE" }),
+  getWbs: (projectId: string, id: string) => request<WbsDetail>(`/projects/${projectId}/wbs/${id}`),
+  getWbsImpact: (projectId: string, id: string) => request<WbsImpact>(`/projects/${projectId}/wbs/${id}/impact`),
+  getWbsProgress: (projectId: string, id: string) => request<WbsProgress>(`/projects/${projectId}/wbs/${id}/progress`),
+  getWbsHistory: (projectId: string, id: string) => request<WbsHistoryEvent[]>(`/projects/${projectId}/wbs/${id}/history`),
+  duplicateWbs: (projectId: string, id: string, includeChildren: boolean) =>
+    request<TreeRecord>(`/projects/${projectId}/wbs/${id}/duplicate`, { method: "POST", body: JSON.stringify({ include_children: includeChildren }) }),
   listAssignments: (projectId: string) => request<ProjectResourceAssignment[]>(`/projects/${projectId}/assignments`),
   createAssignment: (projectId: string, input: { resource_type: AssignmentResourceType; resource_id: string; from_date?: string | null; to_date?: string | null; active?: boolean }) =>
     request<ProjectResourceAssignment>(`/projects/${projectId}/assignments`, { method: "POST", body: JSON.stringify(input) }),
@@ -395,7 +599,7 @@ export const api = {
     request<DailyLog>(`/field/projects/${projectId}/daily-logs/${logId}/${command}`, { method: "POST", body: body ? JSON.stringify(body) : undefined }),
   signProjectAttachment: (projectId: string) =>
     request<{ cloud_name: string; api_key: string; timestamp: number; signature: string; folder: string }>(`/platform/projects/${projectId}/attachments/sign`, { method: "POST" }),
-  confirmProjectAttachment: (projectId: string, input: { entity_type: "daily_log" | "work_order" | "inspection" | "issue"; entity_id: string; public_id: string; secure_url: string; resource_type: "image" | "raw" | "video"; format?: string; filename?: string; mime_type?: string; size_bytes?: number }) =>
+  confirmProjectAttachment: (projectId: string, input: { entity_type: "daily_log" | "work_order" | "inspection" | "issue" | "wbs_node"; entity_id: string; public_id: string; secure_url: string; resource_type: "image" | "raw" | "video"; format?: string; filename?: string; mime_type?: string; size_bytes?: number }) =>
     request<Record<string, unknown>>(`/platform/projects/${projectId}/attachments`, { method: "POST", body: JSON.stringify(input) }),
   listNotifications: () => request<AppNotification[]>("/platform/notifications"),
   markNotificationRead: (id: string) => request<{ status: string }>(`/platform/notifications/${id}/read`, { method: "POST" }),
@@ -405,8 +609,20 @@ export const api = {
   commandTimesheet: (projectId: string, id: string, command: "submit" | "approve" | "reject" | "reopen") =>
     request<{ id: string; status: string }>(`/field/projects/${projectId}/timesheets/${id}/${command}`, { method: "POST" }),
   getSchedule: (projectId: string) => request<Schedule>(`/projects/${projectId}/schedule`),
-  addScheduleLink: (projectId: string, input: { predecessor_id: string; successor_id: string; lag_days?: number }) =>
+  listActivities: (projectId: string, wbsNodeId?: string) => request<ActivityRecord[]>(`/projects/${projectId}/activities${wbsNodeId ? `?wbs_node_id=${wbsNodeId}` : ""}`),
+  getActivity: (projectId: string, id: string) => request<ActivityRecord>(`/projects/${projectId}/activities/${id}`),
+  createActivity: (projectId: string, input: ActivityInput) => request<ActivityRecord>(`/projects/${projectId}/activities`, { method: "POST", body: JSON.stringify(input) }),
+  updateActivity: (projectId: string, id: string, input: ActivityInput) => request<ActivityRecord>(`/projects/${projectId}/activities/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
+  deleteActivity: (projectId: string, id: string) => request<null>(`/projects/${projectId}/activities/${id}`, { method: "DELETE" }),
+  addScheduleLink: (projectId: string, input: ScheduleLinkInput & { predecessor_id: string; successor_id: string }) =>
     request<Row>(`/projects/${projectId}/schedule/links`, { method: "POST", body: JSON.stringify(input) }),
+  updateScheduleLink: (projectId: string, linkId: string, input: ScheduleLinkInput) =>
+    request<Row>(`/projects/${projectId}/schedule/links/${linkId}`, { method: "PATCH", body: JSON.stringify(input) }),
+  addHoldPoint: (projectId: string, activityId: string, input: HoldPointInput) =>
+    request<HoldPoint>(`/projects/${projectId}/activities/${activityId}/hold-points`, { method: "POST", body: JSON.stringify(input) }),
+  setHoldPoint: (projectId: string, holdId: string, command: "clear" | "reopen") =>
+    request<Row>(`/projects/${projectId}/hold-points/${holdId}/${command}`, { method: "POST" }),
+  deleteHoldPoint: (projectId: string, holdId: string) => request<null>(`/projects/${projectId}/hold-points/${holdId}`, { method: "DELETE" }),
   deleteScheduleLink: (projectId: string, linkId: string) => request<null>(`/projects/${projectId}/schedule/links/${linkId}`, { method: "DELETE" }),
   getProgress: (projectId: string) => request<Progress>(`${servicePath("reporting", projectId)}/progress`),
   listPlant: (projectId: string) => request<Row[]>(`/resources/projects/${projectId}/plant`),
@@ -493,7 +709,7 @@ export const api = {
   listLabourRates: () => request<Array<Record<string, unknown>>>("/cost/company/labour-rates"),
   listEquipmentRates: () => request<Array<Record<string, unknown>>>("/cost/company/equipment-rates"),
   getProjectSettings: (projectId: string) => request<ProjectSettings>(`/projects/${projectId}/settings`),
-  saveProjectSettings: (projectId: string, input: Pick<ProjectSettings, "name" | "timezone" | "currency" | "notes">) =>
+  saveProjectSettings: (projectId: string, input: Pick<ProjectSettings, "name" | "timezone" | "currency" | "notes" | "wbs_max_depth" | "work_days" | "progress_method">) =>
     request<ProjectSettings>(`/projects/${projectId}/settings`, { method: "PUT", body: JSON.stringify(input) }),
   listProjectMemberships: (projectId: string) => request<ProjectMembership[]>(`/projects/${projectId}/memberships`),
   listProjectPeople: (projectId: string) => request<Array<{ id: string; email: string; full_name: string }>>(`/projects/${projectId}/people`),

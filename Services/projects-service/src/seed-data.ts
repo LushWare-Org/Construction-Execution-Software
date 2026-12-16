@@ -106,7 +106,7 @@ const north: SeedProject = {
       { title: "Site establishment", description: "Compound, offices and temporary services", code: "1.0", discipline: "Civil", area: "Main compound", budget: 95000, start_date: "2026-08-15", end_date: "2026-09-05", status: "Complete" }
     ],
     schedule_activities: [
-      { title: "Trench excavation Zone A", wbs_package_id: "Water main replacement", start_date: "2026-09-08", finish_date: "2026-10-20", percent_complete: 100, responsible: "R. Fernando", status: "Complete" },
+      { title: "Trench excavation Zone A", wbs_package_id: "Water main replacement", start_date: "2026-09-08", finish_date: "2026-10-20", percent_complete: 100, responsible: "R. Fernando", status: "Completed" },
       { title: "Pipe laying Zone A", wbs_package_id: "Water main replacement", start_date: "2026-10-01", finish_date: "2026-12-20", percent_complete: 72, responsible: "R. Fernando", status: "In progress" },
       { title: "Pipe laying Zone B", description: "Waiting on valve delivery", wbs_package_id: "Water main replacement", start_date: "2026-11-15", finish_date: "2027-01-31", percent_complete: 18, responsible: "K. Silva", status: "Delayed" },
       { title: "Culvert installation Zone C", wbs_package_id: "Storm drainage upgrade", start_date: "2026-11-01", finish_date: "2027-01-15", percent_complete: 40, responsible: "M. Perera", status: "In progress" },

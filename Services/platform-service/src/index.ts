@@ -151,7 +151,7 @@ app.put("/admin/numbering/:key", async (request, reply) => {
 
 const attachmentSignSchema = z.object({
   project_id: z.uuid(),
-  entity_type: z.enum(["daily_log", "work_order", "inspection", "issue"]),
+  entity_type: z.enum(["daily_log", "work_order", "inspection", "issue", "wbs_node"]),
   entity_id: z.uuid()
 });
 const attachmentConfirmSchema = attachmentSignSchema.extend({

@@ -8,5 +8,8 @@ export * from "./service.js";
 export * from "./entity-routes.js";
 export * from "./approvals.js";
 export * from "./cpm.js";
+export * from "./calendar.js";
+export * from "./dependency-rules.js";
+export * from "./wbs-progress.js";
 export * from "./notifications.js";
 export { calculateEarnedValue, plannedPercent, type EarnedValue, type EarnedValueItem } from "./cost-calculations.js";

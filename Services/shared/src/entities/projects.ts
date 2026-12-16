@@ -19,7 +19,7 @@ export const PROJECTS_ENTITIES = {
   schedule_activities: {
     service: "projects", title: "Schedule activities", recordLabel: "activity", path: "schedule-activities", table: "schedule_activities", model: "scheduleActivity",
     labelKey: "title", secondaryKey: "description", dateOrder: ["start_date", "finish_date"],
-    statuses: [status("Not started", "slate"), status("In progress", "amber"), status("Complete", "green"), status("Delayed", "red")],
+    statuses: [status("Not started", "slate"), status("In progress", "amber"), status("On hold", "red"), status("Completed", "green"), status("Cancelled", "slate")],
     fields: [
       { key: "title", label: "Activity", type: "text", required: true },
       { key: "description", label: "Notes", type: "longtext" },

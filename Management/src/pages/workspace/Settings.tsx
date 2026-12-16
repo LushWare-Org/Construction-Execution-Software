@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { KeyRound, Mail, Pencil, Settings as SettingsIcon, ShieldCheck, UserRound } from "lucide-react";
-import { api, type CompanyRole, type CompanySettings, type CompanyUser, type ProjectMembership, type ProjectSettings } from "../../lib/api";
+import { api, type CompanyRole, type CompanySettings, type CompanyUser, type ProgressMethod, type ProjectMembership, type ProjectSettings, PROGRESS_METHOD_LABELS } from "../../lib/api";
 import { changePassword } from "../../lib/auth";
 import { cache } from "../../lib/cache";
-import { Dialog, ModuleFrame, Pagination, Panel, TableToolbar, TabBar, primaryButtonClass, takeRemembered, usePage } from "./modules/components";
+import { Dialog, ModuleFrame, Select, Pagination, Panel, TableToolbar, TabBar, primaryButtonClass, takeRemembered, usePage } from "./modules/components";
 import type { ModulePageProps } from "./modules/types";
 
 const tabs = ["Profile", "Company", "Users", "Project team", "Roles & permissions", "Project configuration"];
@@ -523,9 +523,9 @@ function RolesTab({ roles, memberships, showCounts }: { roles: JobRole[]; member
 function ConfigurationTab({ settings, readOnly, onSave }: {
   settings: ProjectSettings;
   readOnly: boolean;
-  onSave: (input: Pick<ProjectSettings, "name" | "timezone" | "currency" | "notes">) => Promise<boolean>;
+  onSave: (input: Pick<ProjectSettings, "name" | "timezone" | "currency" | "notes" | "wbs_max_depth" | "work_days" | "progress_method">) => Promise<boolean>;
 }) {
-  const [form, setForm] = useState({ name: settings.name, timezone: settings.timezone, currency: settings.currency, notes: settings.notes });
+  const [form, setForm] = useState({ name: settings.name, timezone: settings.timezone, currency: settings.currency, notes: settings.notes, wbs_max_depth: settings.wbs_max_depth ?? 5, work_days: settings.work_days ?? [1, 2, 3, 4, 5, 6], progress_method: settings.progress_method ?? "duration" });
   const [saving, setSaving] = useState(false);
 
   async function submit(event: FormEvent) {
@@ -541,7 +541,18 @@ function ConfigurationTab({ settings, readOnly, onSave }: {
     <div className="grid gap-4 sm:grid-cols-2">
       <label className={labelClass}>Timezone<input required value={form.timezone} onChange={(event) => setForm({ ...form, timezone: event.target.value })} className={inputClass} /></label>
       <label className={labelClass}>Currency<input required maxLength={3} value={form.currency} onChange={(event) => setForm({ ...form, currency: event.target.value.toUpperCase() })} className={inputClass} /></label>
+      <label className={labelClass}>Maximum WBS levels<input required type="number" min={1} max={10} value={form.wbs_max_depth} onChange={(event) => setForm({ ...form, wbs_max_depth: Number(event.target.value) })} className={inputClass} /></label>
+      <label className={labelClass}>WBS progress weighting<Select value={form.progress_method} onChange={(value) => setForm({ ...form, progress_method: value as ProgressMethod })} options={(Object.keys(PROGRESS_METHOD_LABELS) as ProgressMethod[]).map((value) => ({ value, label: PROGRESS_METHOD_LABELS[value] }))} />
+        <span className="font-normal text-slate-500">How packages are weighted when a phase’s progress is rolled up. Falls back to planned duration where a value is missing.</span></label>
     </div>
+    <fieldset className={labelClass}><legend className="mb-1">Working days (activity durations count only these days)</legend>
+      <div className="flex flex-wrap gap-3 font-normal">{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((name, index) => <label key={name} className="inline-flex items-center gap-1">
+        <input type="checkbox" checked={form.work_days.includes(index + 1)} onChange={(event) => {
+          const next = event.target.checked ? [...form.work_days, index + 1].sort() : form.work_days.filter((value) => value !== index + 1);
+          if (next.length > 0) setForm({ ...form, work_days: next });
+        }} />{name}
+      </label>)}</div>
+    </fieldset>
     <label className={labelClass}>Notes<textarea rows={5} value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} className={inputClass} /></label>
     {!readOnly && <div><button type="submit" disabled={saving} className={`${primaryButtonClass} disabled:opacity-60`}>{saving ? "Saving…" : "Save settings"}</button></div>}
   </fieldset></form>;

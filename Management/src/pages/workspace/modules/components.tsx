@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode, type SetStateAction } from "react";
 import { cache } from "../../../lib/cache";
-import { ArrowUpRight, Check, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Info, MapPin, Plus, Search, Trash2, X } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Check, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Info, MapPin, Plus, Search, Trash2, X } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { Can, OrderCommand, WorkOrder } from "./types";
 
@@ -200,7 +200,20 @@ export function Empty({ children }: { children: ReactNode }) {
   return <p className="p-8 text-center text-xs text-slate-500">{children}</p>;
 }
 
-export function Dialog({ title, eyebrow = "PROJECT OPERATIONS", onClose, onSubmit, submitLabel = "Save", busy = false, wide = false, error, children }: { title: string; eyebrow?: string; onClose: () => void; onSubmit: (event: FormEvent) => void; submitLabel?: string; busy?: boolean; wide?: boolean; error?: string | null; children: ReactNode }) {
+export function Dialog({ title, eyebrow = "PROJECT OPERATIONS", onClose, onSubmit, submitLabel = "Save", busy = false, wide = false, inline = false, error, children }: { title: string; eyebrow?: string; onClose: () => void; onSubmit: (event: FormEvent) => void; submitLabel?: string; busy?: boolean; wide?: boolean; inline?: boolean; error?: string | null; children: ReactNode }) {
+  const actions = <div className="flex justify-end gap-2"><button type="button" className={secondaryButtonClass} onClick={onClose}>Cancel</button><button type="submit" disabled={busy} className={primaryButtonClass}><Check size={14} />{busy ? "Saving…" : submitLabel}</button></div>;
+  if (inline) return <form onSubmit={onSubmit} className="grid gap-4 rounded-md border border-slate-200 bg-white p-4 shadow-sm">
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <button type="button" onClick={onClose} className={`${linkButtonClass} inline-flex items-center gap-1`}><ArrowLeft size={12} />Back</button>
+        <h2 className="mt-2 font-display text-xl font-extrabold text-[#173b63]">{title}</h2>
+      </div>
+      {actions}
+    </div>
+    {error && <Notice error={error} />}
+    {children}
+    <div className="border-t border-slate-100 pt-3">{actions}</div>
+  </form>;
   return <div className="fixed inset-0 z-30 grid place-items-center overflow-y-auto bg-slate-950/50 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <form onSubmit={onSubmit} className={`relative grid w-full gap-4 rounded-lg border border-slate-200 bg-white p-6 shadow-2xl ${wide ? "max-w-4xl" : "max-w-lg"}`}>
       <button type="button" aria-label="Close dialog" onClick={onClose} className="absolute right-3 top-3 grid size-8 place-items-center rounded text-slate-500 hover:bg-slate-100"><X size={17} /></button>

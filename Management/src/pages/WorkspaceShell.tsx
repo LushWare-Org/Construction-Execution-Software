@@ -27,6 +27,7 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState("");
   const [activeModule, setActiveModule] = useState<ModuleName>("Dashboard");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => { try { return localStorage.getItem("cems.sidebarCollapsed") === "1"; } catch { return false; } });
   const [orders, setOrders] = useState<WorkOrder[]>([]);
   const [summary, setSummary] = useState<ProjectSummary | null>(null);
   const [access, setAccess] = useState<ProjectAccess | null>(null);
@@ -185,7 +186,7 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
 
   const allowed = activeModule === "Settings" || activeModule === "Help & Support" || visibleModule(activeModule, can, Boolean(access));
 
-  return <div className="min-h-screen bg-slate-100 text-slate-800 md:grid md:grid-cols-[240px_minmax(0,1fr)]">
+  return <div className={`min-h-screen bg-slate-100 text-slate-800 md:grid md:transition-[grid-template-columns] md:duration-200 ${sidebarCollapsed ? "md:grid-cols-[64px_minmax(0,1fr)]" : "md:grid-cols-[240px_minmax(0,1fr)]"}`}>
     <Sidebar
       branding={branding}
       activeModule={activeModule}
@@ -197,6 +198,8 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
       summary={summary}
       onSelectModule={(module) => navigateModule(module)}
       onSignOut={onSignOut}
+      collapsed={sidebarCollapsed}
+      onToggle={() => setSidebarCollapsed((current) => { const next = !current; try { localStorage.setItem("cems.sidebarCollapsed", next ? "1" : "0"); } catch { return next; } return next; })}
     />
     <div className="min-w-0">
       <Navbar

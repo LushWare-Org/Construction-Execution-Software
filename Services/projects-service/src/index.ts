@@ -1,6 +1,8 @@
 import { z } from "zod";
-import { calculateCriticalPath, createService, effectivePermissions, Prisma, projectRoleSchema, registerEntityRoutes } from "@cems/shared";
+import { createService, effectivePermissions, Prisma, projectRoleSchema, registerEntityRoutes } from "@cems/shared";
 import { registerTreeRoutes } from "./tree-routes.js";
+import { registerActivityRoutes } from "./activity-routes.js";
+import { registerScheduleRoutes } from "./schedule-routes.js";
 
 const service = createService("projects", 4001);
 const { app, db, projectContext } = service;
@@ -13,7 +15,10 @@ const projectSettingsSchema = z.object({
   name: z.string().trim().min(1).max(200),
   timezone: z.string().trim().min(1).max(100),
   currency: z.string().trim().min(3).max(12),
-  notes: z.string().trim().max(2000).optional().default("")
+  notes: z.string().trim().max(2000).optional().default(""),
+  wbs_max_depth: z.number().int().min(1).max(10).optional(),
+  work_days: z.array(z.number().int().min(1).max(7)).min(1).max(7).transform((days) => [...new Set(days)].sort()).optional(),
+  progress_method: z.enum(["duration", "budget", "manual"]).optional()
 });
 const membershipIdSchema = z.object({ membershipId: z.uuid() });
 const roleKeySchema = z.string().trim().min(1).max(100);
@@ -22,7 +27,7 @@ const createMembershipSchema = z.object({ email: z.string().trim().toLowerCase()
   .refine((value) => value.email || value.user_id, "Choose a person");
 const updateMembershipSchema = z.object({ role: projectRoleSchema.optional(), role_key: roleKeySchema.optional() })
   .refine((value) => value.role || value.role_key, "Choose a role");
-const projectSettingsSelect = { project_id: true, name: true, timezone: true, currency: true, notes: true, updated_by: true, created_at: true, updated_at: true } as const;
+const projectSettingsSelect = { project_id: true, name: true, timezone: true, currency: true, notes: true, wbs_max_depth: true, work_days: true, progress_method: true, updated_by: true, created_at: true, updated_at: true } as const;
 const membershipSelect = { id: true, project_id: true, user_id: true, role: true, role_id: true, created_at: true, user: { select: { email: true, full_name: true } }, role_ref: { select: { key: true, name: true } } } as const;
 type ProjectRole = z.infer<typeof projectRoleSchema>;
 
@@ -80,7 +85,7 @@ app.get("/projects/:projectId/settings", async (request, reply) => {
   const context = await projectContext(request, reply, "projects.view");
   if (!context) return;
   const settings = await db.projectSettings.findUnique({ where: { project_id: context.projectId }, select: projectSettingsSelect });
-  return settings ?? { project_id: context.projectId, name: "", timezone: "UTC", currency: "USD", notes: "", updated_by: context.userId, created_at: null, updated_at: null };
+  return settings ?? { project_id: context.projectId, name: "", timezone: "UTC", currency: "USD", notes: "", wbs_max_depth: 5, work_days: [1, 2, 3, 4, 5, 6], progress_method: "duration", updated_by: context.userId, created_at: null, updated_at: null };
 });
 
 app.put("/projects/:projectId/settings", async (request, reply) => {
@@ -202,101 +207,9 @@ app.delete("/projects/:projectId/memberships/:membershipId", async (request, rep
   return reply.code(204).send();
 });
 
-const dependencySchema = z.object({ predecessor_id: z.uuid(), successor_id: z.uuid(), lag_days: z.number().int().min(-365).max(365).optional() })
-  .refine((value) => value.predecessor_id !== value.successor_id, "An activity cannot depend on itself");
-
-async function scheduleData(projectId: string) {
-  const activities = await db.$queryRaw<Array<{ id: string; title: string; start_date: Date; finish_date: Date; status: string; percent_complete: Prisma.Decimal | null; responsible: string | null; wbs_package_id: string | null; wbs_node_id: string | null; wbs_label: string | null; work_orders: number; work_order_percent: number | null }>>(Prisma.sql`
-    select activity.id, activity.title, activity.start_date, activity.finish_date, activity.status, activity.percent_complete, activity.responsible,
-      activity.wbs_package_id, activity.wbs_node_id, case when node.id is null then null else node.code || ' — ' || node.name end as wbs_label,
-      count(wo.id)::int as work_orders,
-      avg(case
-        when wo.status = 'completed' then 1
-        when coalesce(wo.planned_quantity, 0) > 0 then least(1, wo.actual_quantity / wo.planned_quantity)
-        else 0 end)::float8 as work_order_percent
-    from public.schedule_activities activity
-    left join public.wbs_nodes node on node.id = activity.wbs_node_id
-    left join public.work_orders wo on wo.activity_id = activity.id
-    where activity.project_id = ${projectId}::uuid
-    group by activity.id, node.id
-    order by activity.start_date, activity.title
-  `);
-  const ready = await db.$queryRaw<Array<{ ok: boolean }>>(Prisma.sql`select to_regclass('public.schedule_dependencies') is not null as ok`);
-  if (!ready[0]?.ok) return { activities, links: [], missing: true };
-  const links = await db.$queryRaw<Array<{ id: string; predecessor_id: string; successor_id: string; lag_days: number }>>(Prisma.sql`
-    select id, predecessor_id, successor_id, lag_days from public.schedule_dependencies where project_id = ${projectId}::uuid
-  `);
-  return { activities, links, missing: false };
-}
-
-app.get("/projects/:projectId/schedule", async (request, reply) => {
-  const context = await projectContext(request, reply, "schedule_activities.view");
-  if (!context) return;
-  const { activities, links, missing } = await scheduleData(context.projectId);
-  const day = (value: Date | string) => new Date(value).toISOString().slice(0, 10);
-  let cpm: ReturnType<typeof calculateCriticalPath> = { activities: [], projectFinish: null };
-  let warning: string | null = missing ? "Activity links need the latest database update (run pnpm db:push)." : null;
-  try {
-    cpm = calculateCriticalPath(
-      activities.filter((activity) => activity.start_date && activity.finish_date).map((activity) => ({ id: activity.id, start: day(activity.start_date), finish: day(activity.finish_date) })),
-      links.map((link) => ({ predecessorId: link.predecessor_id, successorId: link.successor_id, lagDays: link.lag_days }))
-    );
-  } catch (error) { warning = (error as Error).message; }
-  const results = new Map(cpm.activities.map((item) => [item.id, item]));
-  return {
-    project_finish: cpm.projectFinish,
-    warning,
-    links,
-    activities: activities.map((activity) => ({
-      ...activity,
-      start_date: day(activity.start_date),
-      finish_date: day(activity.finish_date),
-      percent_complete: activity.work_orders > 0 ? Math.round((activity.work_order_percent ?? 0) * 1000) / 10 : activity.percent_complete === null ? 0 : Number(activity.percent_complete),
-      percent_from_work_orders: activity.work_orders > 0,
-      cpm: results.get(activity.id) ?? null
-    }))
-  };
-});
-
-app.post("/projects/:projectId/schedule/links", async (request, reply) => {
-  const context = await projectContext(request, reply, "schedule_activities.edit");
-  if (!context) return;
-  const parsed = dependencySchema.safeParse(request.body);
-  if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "Invalid link" });
-  const { activities, links, missing } = await scheduleData(context.projectId);
-  if (missing) return reply.code(409).send({ error: "Activity links need the latest database update (run pnpm db:push)." });
-  const ids = new Set(activities.map((activity) => activity.id));
-  if (!ids.has(parsed.data.predecessor_id) || !ids.has(parsed.data.successor_id)) return reply.code(404).send({ error: "Activity not found" });
-  try {
-    calculateCriticalPath(
-      activities.map((activity) => ({ id: activity.id, start: activity.start_date.toISOString(), finish: activity.finish_date.toISOString() })),
-      [...links.map((link) => ({ predecessorId: link.predecessor_id, successorId: link.successor_id })), { predecessorId: parsed.data.predecessor_id, successorId: parsed.data.successor_id }]
-    );
-  } catch {
-    return reply.code(409).send({ error: "This link would create a loop in the schedule" });
-  }
-  if (links.some((link) => link.predecessor_id === parsed.data.predecessor_id && link.successor_id === parsed.data.successor_id)) {
-    return reply.code(409).send({ error: "These activities are already linked" });
-  }
-  const rows = await db.$queryRaw<Array<Record<string, unknown>>>(Prisma.sql`
-    insert into public.schedule_dependencies (project_id, predecessor_id, successor_id, lag_days)
-    values (${context.projectId}::uuid, ${parsed.data.predecessor_id}::uuid, ${parsed.data.successor_id}::uuid, ${parsed.data.lag_days ?? 0})
-    returning id, predecessor_id, successor_id, lag_days
-  `);
-  return reply.code(201).send(rows[0]);
-});
-
-app.delete("/projects/:projectId/schedule/links/:linkId", async (request, reply) => {
-  const context = await projectContext(request, reply, "schedule_activities.edit");
-  if (!context) return;
-  const params = z.object({ linkId: z.uuid() }).safeParse(request.params);
-  if (!params.success) return reply.code(400).send({ error: "Invalid link" });
-  const removed = await db.$executeRaw(Prisma.sql`delete from public.schedule_dependencies where id = ${params.data.linkId}::uuid and project_id = ${context.projectId}::uuid`);
-  if (removed === 0) return reply.code(404).send({ error: "Link not found" });
-  return reply.code(204).send();
-});
-
 registerEntityRoutes(service, "projects");
 registerTreeRoutes(service);
+registerActivityRoutes(service);
+registerScheduleRoutes(service);
 
 await service.start();
