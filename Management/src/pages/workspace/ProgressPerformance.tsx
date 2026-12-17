@@ -20,7 +20,7 @@ export function ProgressPerformance({ projectLabel, selectedProjectId, can }: Mo
   const { rows: wbsRows, ...wbsPaging } = usePage(data?.wbs ?? []);
   const { rows: behindRows, ...behindPaging } = usePage(behind);
 
-  return <ModuleFrame title="Progress & Performance" description="Actual vs planned progress from approved daily logs." projectLabel={projectLabel}>
+  return <ModuleFrame title="Progress" description="Work done against the plan, from approved daily reports." projectLabel={projectLabel}>
     <Notice error={progress.error} />
     {!selectedProjectId ? <Panel title="Progress" icon={ChartNoAxesCombined}><Empty>Select a project first.</Empty></Panel>
       : !data ? <Panel title="Progress" icon={ChartNoAxesCombined}><Empty>{progress.loading ? "Calculating…" : "No data."}</Empty></Panel>
@@ -36,18 +36,18 @@ export function ProgressPerformance({ projectLabel, selectedProjectId, can }: Mo
           {showCost && ev ? <>
             <Panel title="Schedule and cost performance" icon={TrendingUp}>
               <div className="grid grid-cols-2 gap-3 p-4">
-                <div><small className="text-xs text-slate-500">Schedule index (SPI)</small><strong className={`block font-display text-3xl font-extrabold ${indexTone(ev.spi)}`}>{ev.spi === null ? "—" : ev.spi.toFixed(2)}</strong><small className="text-[11px] text-slate-500">Below 1.00 = behind</small></div>
-                <div><small className="text-xs text-slate-500">Cost index (CPI)</small><strong className={`block font-display text-3xl font-extrabold ${indexTone(ev.cpi)}`}>{ev.cpi === null ? "—" : ev.cpi.toFixed(2)}</strong><small className="text-[11px] text-slate-500">Below 1.00 = over cost</small></div>
+                <div><small className="text-xs text-slate-500">Schedule index</small><strong className={`block font-display text-3xl font-extrabold ${indexTone(ev.spi)}`}>{ev.spi === null ? "—" : ev.spi.toFixed(2)}</strong><small className="text-xs text-slate-500">Below 1.00 = behind</small></div>
+                <div><small className="text-xs text-slate-500">Cost index</small><strong className={`block font-display text-3xl font-extrabold ${indexTone(ev.cpi)}`}>{ev.cpi === null ? "—" : ev.cpi.toFixed(2)}</strong><small className="text-xs text-slate-500">Below 1.00 = over cost</small></div>
               </div>
             </Panel>
             <Panel title="Earned value" icon={ChartNoAxesCombined}>
               <div className="px-4 py-2">
-                <CostRow label="Budget at completion (BAC)" value={money(ev.bac)} />
-                <CostRow label="Planned value to date (PV)" value={money(ev.pv)} />
-                <CostRow label="Earned value (EV)" value={money(ev.ev)} />
-                <CostRow label="Actual cost (AC)" value={money(ev.ac)} />
-                <CostRow label="Forecast final cost (EAC)" value={money(ev.eac)} strong />
-                <CostRow label="Forecast over / under budget (VAC)" value={money(ev.vac)} strong />
+                <CostRow label="Total budget" value={money(ev.bac)} />
+                <CostRow label="Value of work planned by today" value={money(ev.pv)} />
+                <CostRow label="Value of work actually done" value={money(ev.ev)} />
+                <CostRow label="Spent so far" value={money(ev.ac)} />
+                <CostRow label="Expected final cost" value={money(ev.eac)} strong />
+                <CostRow label="Expected left over at the end" value={money(ev.vac)} strong />
               </div>
             </Panel>
           </> : <Panel title="Performance" icon={TrendingUp}><Empty>Cost figures are visible to the project manager and cost controller.</Empty></Panel>}

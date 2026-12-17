@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { DEFAULT_WORK_DAYS, finishBlockers, finishFromDuration, nextWorkingDay, Prisma, startBlockers, type LinkType, type Service } from "@cems/shared";
-import { ACTIVITY_STATUSES, activityProgress, isDone, projectReadinessInputs, readinessOf } from "./activity-data.js";
+import { activityReadiness, blockersFor, finishBlockers, finishFromDuration, nextWorkingDay, Prisma, recentlyUnblocked, startBlockers, URGENT_MATERIAL_ALERTS, type ClearedEvent, type LinkType, type Service } from "@cems/shared";
+import { ACTIVITY_STATUSES, activityProgress, isDone, projectMaterialBlockers, projectReadinessInputs, projectWorkDays, sequenceByPackage } from "./activity-data.js";
 
 type Tx = Prisma.TransactionClient;
 type Client = Tx | Service["db"];
@@ -40,19 +40,23 @@ class ActivityError extends Error {
   constructor(readonly status: number, message: string, readonly extra: Record<string, unknown> = {}) { super(message); }
 }
 
-async function dependencyBlockers(client: Client, activityId: string, stage: "start" | "finish") {
-  const predecessors = await client.$queryRaw<Array<{ type: LinkType; title: string; status: string; started: boolean }>>(Prisma.sql`
-    select dep.link_type as type, concat_ws(' ', pred.activity_code, pred.title) as title, pred.status, pred.actual_start is not null as started
+async function dependencyBlockers(client: Client, projectId: string, activityId: string, stage: "start" | "finish", on: string, workDays: readonly number[]) {
+  const predecessors = await client.$queryRaw<Array<{ type: LinkType; title: string; status: string; started: boolean; lagDays: number; actualStart: string | null; actualFinish: string | null }>>(Prisma.sql`
+    select dep.link_type as type, concat_ws(' ', pred.activity_code, pred.title) as title, pred.status, pred.actual_start is not null as started,
+      dep.lag_days as "lagDays", pred.actual_start::text as "actualStart", pred.actual_finish::text as "actualFinish"
     from public.schedule_dependencies dep join public.schedule_activities pred on pred.id = dep.predecessor_id
     where dep.successor_id = ${activityId}::uuid`);
   const holds = await client.$queryRaw<Array<{ type: string; description: string }>>(Prisma.sql`
     select type, description from public.work_order_constraints
     where activity_id = ${activityId}::uuid and status = 'Open' and required_for = ${stage}`);
-  return stage === "start" ? startBlockers(predecessors, holds) : finishBlockers(predecessors, holds);
+  if (stage === "finish") return finishBlockers(predecessors, holds, { on, workDays });
+  const materials = (await projectMaterialBlockers(client, projectId)).get(activityId) ?? [];
+  return [...startBlockers(predecessors, holds, { on, workDays }), ...materials.map((blocker) => `Material not on site: ${blocker.text}`)];
 }
 
 const day = (value: Date | string | null | undefined) => value ? new Date(value).toISOString().slice(0, 10) : null;
 const todayIso = () => new Date().toISOString().slice(0, 10);
+const shiftDays = (date: string, days: number) => new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
 
 interface Lifecycle { status: string; actual_start: string | null; actual_finish: string | null; start_date: string }
 
@@ -76,11 +80,6 @@ export function applyLifecycle(next: Lifecycle, previousStatus: string | null, t
   if ((result.status === "In progress" || result.status === "Completed") && !result.actual_start) result.actual_start = result.start_date <= today ? result.start_date : today;
   if (result.status === "Completed" && !result.actual_finish) result.actual_finish = today;
   return result;
-}
-
-async function workDays(client: Client, projectId: string) {
-  const rows = await client.$queryRaw<Array<{ work_days: number[] }>>(Prisma.sql`select work_days from public.project_settings where project_id = ${projectId}::uuid`);
-  return rows[0]?.work_days?.length ? rows[0].work_days : DEFAULT_WORK_DAYS;
 }
 
 async function checkWbsAndLocation(client: Client, projectId: string, wbsNodeId: string | null, locationId: string | null, newLink: boolean) {
@@ -159,9 +158,10 @@ function registerSelect(projectId: string, filter: Prisma.Sql = Prisma.empty) {
 type RegisterRow = { id: string; status: string; start_date: Date; finish_date: Date; actual_start: Date | null; actual_finish: Date | null } & Record<string, unknown>;
 
 async function withReadiness(client: Client, projectId: string, rows: RegisterRow[]) {
-  const { links, holds } = await projectReadinessInputs(client, projectId);
-  const readiness = readinessOf(rows, links, holds);
+  const { links, holds, activities, workDays, materials } = await projectReadinessInputs(client, projectId);
   const today = todayIso();
+  const readiness = activityReadiness(rows, links, holds, { today, workDays, materials });
+  const sequence = sequenceByPackage(activities, links);
   return rows.map((row) => {
     const start = day(row.start_date)!;
     const finish = day(row.finish_date)!;
@@ -170,7 +170,8 @@ async function withReadiness(client: Client, projectId: string, rows: RegisterRo
       ...row,
       start_date: start, finish_date: finish, actual_start: day(row.actual_start), actual_finish: day(row.actual_finish),
       late: open && (finish < today || (!row.actual_start && start < today)),
-      ...readiness.get(row.id)!
+      ...readiness.get(row.id)!,
+      ...sequence.get(row.id)
     };
   });
 }
@@ -204,6 +205,52 @@ export function registerActivityRoutes(service: Service) {
     return withReadiness(db, context.projectId, rows);
   });
 
+  app.get("/projects/:projectId/readiness-summary", async (request, reply) => {
+    const context = await projectContext(request, reply, "schedule_activities.view");
+    if (!context) return;
+    const today = todayIso();
+    const since = shiftDays(today, -7);
+    const weekEnd = shiftDays(today, 7);
+    const [inputs, rows, holdsCleared, deliveries] = await Promise.all([
+      projectReadinessInputs(db, context.projectId),
+      db.$queryRaw<Array<{ id: string; code: string; title: string; status: string; start: string; wbs_code: string | null }>>(Prisma.sql`
+        select activity.id, activity.activity_code as code, activity.title, activity.status, activity.start_date::text as start, wbs.code as wbs_code
+        from public.schedule_activities activity left join public.wbs_nodes wbs on wbs.id = activity.wbs_node_id
+        where activity.project_id = ${context.projectId}::uuid`),
+      db.$queryRaw<ClearedEvent[]>(Prisma.sql`
+        select coalesce(con.activity_id, wo.activity_id) as activity_id, con.updated_at as "on", con.type || ' cleared: ' || con.description as text
+        from public.work_order_constraints con left join public.work_orders wo on wo.id = con.work_order_id
+        where con.project_id = ${context.projectId}::uuid and con.status = 'Cleared' and con.required_for = 'start'
+          and coalesce(con.activity_id, wo.activity_id) is not null and con.updated_at >= ${since}::date`),
+      db.$queryRaw<ClearedEvent[]>(Prisma.sql`
+        select distinct req.activity_id, receipt.posted_at as "on", material.name || ' delivered' as text
+        from public.goods_receipts receipt
+        join public.goods_receipt_lines line on line.receipt_id = receipt.id
+        join public.purchase_order_lines po_line on po_line.id = line.purchase_order_line_id
+        join public.material_requirements req on req.project_id = receipt.project_id and req.material_id = po_line.material_id and req.activity_id is not null
+        join public.materials material on material.id = req.material_id
+        where receipt.project_id = ${context.projectId}::uuid and receipt.status = 'Posted' and receipt.posted_at >= ${since}::date`)
+    ]);
+    const readiness = activityReadiness(rows, inputs.links, inputs.holds, { today, workDays: inputs.workDays, materials: inputs.materials });
+    const unblocked = recentlyUnblocked(readiness, inputs.links, [...holdsCleared, ...deliveries], { since, today, workDays: inputs.workDays });
+    const item = (row: typeof rows[number]) => ({ id: row.id, code: row.code, title: row.title, wbs_code: row.wbs_code, start: row.start });
+    const byStart = (a: typeof rows[number], b: typeof rows[number]) => a.start.localeCompare(b.start) || a.code.localeCompare(b.code, undefined, { numeric: true });
+    const stateOf = (row: typeof rows[number]) => readiness.get(row.id)!;
+    const readyThisWeek = rows.filter((row) => stateOf(row).readiness === "Ready to start" && row.start <= weekEnd).sort(byStart);
+    const blockedThisWeek = rows.filter((row) => stateOf(row).readiness.startsWith("Waiting") && row.start <= weekEnd).sort(byStart);
+    const recent = rows.filter((row) => unblocked.has(row.id)).sort((a, b) => unblocked.get(b.id)!.on.localeCompare(unblocked.get(a.id)!.on));
+    const count = (state: string) => rows.filter((row) => stateOf(row).readiness === state).length;
+    const alerts = (statuses: readonly string[]) => inputs.plan.lines.filter((line) => statuses.includes(line.status)).length;
+    return {
+      today,
+      counts: { ready: count("Ready to start"), waiting_predecessor: count("Waiting for predecessor"), waiting_material: count("Waiting for material"), waiting_approval: count("Waiting for approval"), in_execution: count("In execution") },
+      ready_this_week: { total: readyThisWeek.length, items: readyThisWeek.slice(0, 10).map(item) },
+      blocked_this_week: { total: blockedThisWeek.length, items: blockedThisWeek.slice(0, 10).map((row) => ({ ...item(row), readiness: stateOf(row).readiness, reason: stateOf(row).blockers[0]?.text ?? null, ready_from: stateOf(row).ready_from })) },
+      recently_unblocked: { total: recent.length, items: recent.slice(0, 10).map((row) => ({ ...item(row), ...unblocked.get(row.id)! })) },
+      materials: { order_now: alerts(["Too late", "Order now"]), delivery_late: alerts(["Delivery late"]), order_soon: alerts(["Order soon"]), no_date: alerts(["No date"]), to_order: alerts(URGENT_MATERIAL_ALERTS) }
+    };
+  });
+
   app.get("/projects/:projectId/activities/:id", async (request, reply) => {
     const context = await projectContext(request, reply, "schedule_activities.view");
     if (!context) return;
@@ -221,15 +268,23 @@ export function registerActivityRoutes(service: Service) {
       left join public.materials material on resource.resource_type = 'material' and material.id = resource.resource_id
       where resource.activity_id = ${params.data.id}::uuid
       order by resource.resource_type, resource.created_at`);
-    const links = await db.$queryRaw(Prisma.sql`
+    const linkRows = await db.$queryRaw<Array<{ id: string; link_type: LinkType; lag_days: number; direction: "predecessor" | "successor"; activity_label: string; activity_status: string; actual_start: string | null; actual_finish: string | null } & Record<string, unknown>>>(Prisma.sql`
       select dep.id, dep.link_type, dep.lag_days, location.name as location_name,
         case when dep.successor_id = ${params.data.id}::uuid then 'predecessor' else 'successor' end as direction,
-        other.id as activity_id, concat_ws(' ', other.activity_code, other.title) as activity_label, other.status as activity_status
+        other.id as activity_id, concat_ws(' ', other.activity_code, other.title) as activity_label, other.status as activity_status,
+        other.actual_start::text as actual_start, other.actual_finish::text as actual_finish
       from public.schedule_dependencies dep
       join public.schedule_activities other on other.id = case when dep.successor_id = ${params.data.id}::uuid then dep.predecessor_id else dep.successor_id end
       left join public.locations location on location.id = dep.location_id
       where dep.successor_id = ${params.data.id}::uuid or dep.predecessor_id = ${params.data.id}::uuid
       order by direction, other.start_date`);
+    const days = await projectWorkDays(db, context.projectId);
+    const links = linkRows.map(({ actual_start, actual_finish, ...link }) => {
+      if (link.direction !== "predecessor") return { ...link, waiting: null };
+      const predecessor = { type: link.link_type, title: link.activity_label, status: link.activity_status, started: Boolean(actual_start), lagDays: link.lag_days, actualStart: actual_start, actualFinish: actual_finish };
+      const blocker = blockersFor(link.link_type === "FF" || link.link_type === "SF" ? "finish" : "start", [predecessor], [], { on: todayIso(), workDays: days })[0];
+      return { ...link, waiting: blocker?.text ?? null };
+    });
     const holdPoints = await db.$queryRaw(Prisma.sql`
       select con.id, con.type, con.description, con.required_for, con.due_date::text as due_date, con.status, con.source_entity,
         coalesce(inspection.title, issue.title) as source_title, con.work_order_id, wo.code as work_order_code
@@ -251,7 +306,7 @@ export function registerActivityRoutes(service: Service) {
     const id = await inTransaction(reply, async (tx) => {
       await checkWbsAndLocation(tx, context.projectId, input.wbs_node_id ?? null, input.location_id ?? null, true);
       await checkResources(tx, input.resources);
-      const days = await workDays(tx, context.projectId);
+      const days = await projectWorkDays(tx, context.projectId);
       const start = nextWorkingDay(input.start_date, days);
       const finish = finishFromDuration(start, input.duration_days, days);
       const life = applyLifecycle({ status: input.status ?? "Not started", actual_start: input.actual_start ?? null, actual_finish: input.actual_finish ?? null, start_date: start }, null);
@@ -286,7 +341,7 @@ export function registerActivityRoutes(service: Service) {
       const locationId = input.location_id !== undefined ? input.location_id : before.location_id as string | null;
       if (input.wbs_node_id !== undefined || input.location_id !== undefined) await checkWbsAndLocation(tx, context.projectId, wbsNodeId, locationId, input.wbs_node_id !== undefined && input.wbs_node_id !== before.wbs_node_id);
       if (input.resources) await checkResources(tx, input.resources);
-      const days = await workDays(tx, context.projectId);
+      const days = await projectWorkDays(tx, context.projectId);
       const start = input.start_date ? nextWorkingDay(input.start_date, days) : String(before.start_date);
       const duration = input.duration_days ?? Number(before.duration_days);
       const finish = input.start_date !== undefined || input.duration_days !== undefined ? finishFromDuration(start, duration, days) : String(before.finish_date);
@@ -297,8 +352,8 @@ export function registerActivityRoutes(service: Service) {
         start_date: start
       }, String(before.status));
       const blockers = [
-        ...(!before.actual_start && life.actual_start && !["In progress", "Completed"].includes(String(before.status)) ? await dependencyBlockers(tx, params.data.id, "start") : []),
-        ...(!before.actual_finish && life.actual_finish && before.status !== "Completed" ? await dependencyBlockers(tx, params.data.id, "finish") : [])
+        ...(!before.actual_start && life.actual_start && !["In progress", "Completed"].includes(String(before.status)) ? await dependencyBlockers(tx, context.projectId, params.data.id, "start", life.actual_start, days) : []),
+        ...(!before.actual_finish && life.actual_finish && before.status !== "Completed" ? await dependencyBlockers(tx, context.projectId, params.data.id, "finish", life.actual_finish, days) : [])
       ];
       if (blockers.length > 0) {
         const canOverride = context.companyAdmin || context.permissions.includes("schedule_activities.approve");

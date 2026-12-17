@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { Prisma, rollupWbsProgress, type ProgressMethod, type Service } from "@cems/shared";
-import { activityProgress, readinessOf } from "./activity-data.js";
+import { activityReadiness, blockersFor, loadMaterialPlan, materialBlockers, Prisma, rollupWbsProgress, sequenceOrder, type ProgressMethod, type Service } from "@cems/shared";
+import { activityProgress, projectWorkDays } from "./activity-data.js";
 
 const projectParamsSchema = z.object({ projectId: z.uuid() });
 const idParamsSchema = z.object({ projectId: z.uuid(), id: z.uuid() });
@@ -436,8 +436,8 @@ export function registerTreeRoutes(service: Service) {
         select id, secure_url, filename, mime_type, created_at from public.attachments
         where project_id = ${context.projectId}::uuid and entity_type = 'wbs_node' and entity_id = ${params.data.id}::uuid order by created_at desc`),
       Promise.resolve([{ percent: (node.progress_percent as number | null) ?? null }]),
-      dependenciesReady[0]?.ok ? db.$queryRaw<Array<{ id: string; lag_days: number; link_type: "FS" | "SS" | "FF" | "SF"; predecessor_started: boolean; location_name: string | null; predecessor_id: string; predecessor_title: string; predecessor_status: string; predecessor_wbs: string | null; predecessor_inside: boolean; successor_id: string; successor_title: string; successor_status: string; successor_wbs: string | null; successor_inside: boolean }>>(Prisma.sql`
-        select dep.id, dep.lag_days, dep.link_type, pred.actual_start is not null as predecessor_started, link_location.name as location_name,
+      dependenciesReady[0]?.ok ? db.$queryRaw<Array<{ id: string; lag_days: number; link_type: "FS" | "SS" | "FF" | "SF"; predecessor_started: boolean; predecessor_actual_start: Date | null; predecessor_actual_finish: Date | null; location_name: string | null; predecessor_id: string; predecessor_title: string; predecessor_status: string; predecessor_wbs: string | null; predecessor_inside: boolean; successor_id: string; successor_title: string; successor_status: string; successor_wbs: string | null; successor_inside: boolean }>>(Prisma.sql`
+        select dep.id, dep.lag_days, dep.link_type, pred.actual_start is not null as predecessor_started, pred.actual_start as predecessor_actual_start, pred.actual_finish as predecessor_actual_finish, link_location.name as location_name,
           pred.id as predecessor_id, pred.activity_code || ' ' || pred.title as predecessor_title, pred.status as predecessor_status, pred_node.code as predecessor_wbs, coalesce(pred.wbs_node_id in (${subtree}), false) as predecessor_inside,
           succ.id as successor_id, succ.activity_code || ' ' || succ.title as successor_title, succ.status as successor_status, succ_node.code as successor_wbs, coalesce(succ.wbs_node_id in (${subtree}), false) as successor_inside
         from public.schedule_dependencies dep
@@ -450,21 +450,45 @@ export function registerTreeRoutes(service: Service) {
         order by pred.start_date, succ.start_date`) : Promise.resolve([]),
       db.$queryRaw<Array<{ id: string; type: string; description: string; due_date: Date | null; source_entity: string | null; activity_id: string | null; work_order_id: string | null; work_order_activity_id: string | null; required_for: string; activity_label: string | null }>>(Prisma.sql`
         select con.id, con.type, con.description, con.due_date, con.source_entity, con.activity_id, con.work_order_id, wo.activity_id as work_order_activity_id,
-          con.required_for, held.activity_code || ' ' || held.title as activity_label
+          con.required_for, held.activity_code || ' ' || held.title as activity_label, wo.code as work_order_code,
+          coalesce(inspection.title, issue.title) as source_title
         from public.work_order_constraints con
         left join public.work_orders wo on wo.id = con.work_order_id
         left join public.schedule_activities held on held.id = coalesce(con.activity_id, wo.activity_id)
+        left join public.inspections inspection on con.source_entity = 'inspections' and inspection.id = con.source_id
+        left join public.site_issues issue on con.source_entity = 'site_issues' and issue.id = con.source_id
         where con.project_id = ${context.projectId}::uuid and con.status = 'Open'
           and (con.activity_id in (select id from public.schedule_activities where wbs_node_id in (${subtree})) or wo.wbs_node_id in (${subtree}))
         order by con.due_date nulls last`)
     ]);
-    const readiness = readinessOf(activities, dependencies, holdPoints.map((hold) => ({ activity_id: hold.activity_id ?? hold.work_order_activity_id, required_for: hold.required_for })));
+    const today = new Date().toISOString().slice(0, 10);
+    const [workDays, plan, workOrderList] = await Promise.all([
+      projectWorkDays(db, context.projectId),
+      loadMaterialPlan(db, context.projectId, today),
+      db.$queryRaw<Array<{ id: string; code: string; title: string; status: string; activity_id: string | null; planned_start: Date | null; open_constraints: string[] }>>(Prisma.sql`
+        select wo.id, wo.code, wo.activity as title, wo.status, wo.activity_id, wo.planned_start,
+          coalesce((select array_agg(con.type || ': ' || con.description order by con.created_at) from public.work_order_constraints con
+            where con.work_order_id = wo.id and con.status = 'Open'), '{}') as open_constraints
+        from public.work_orders wo
+        where wo.project_id = ${context.projectId}::uuid and wo.wbs_node_id in (${subtree})
+        order by (wo.status = 'completed'), wo.code limit 200`)
+    ]);
+    const readiness = activityReadiness(activities, dependencies, holdPoints.map((hold) => ({ ...hold, activity_id: hold.activity_id ?? hold.work_order_activity_id })), { today, workDays, materials: materialBlockers(plan.lines) });
+    const sequence = sequenceOrder(activities.map((activity) => ({ id: activity.id, code: activity.activity_code, start: activity.start_date })), dependencies);
+    const activityIds = new Set(activities.map((activity) => activity.id));
+    const boqIds = new Set((boq as Array<{ id: string }>).map((item) => item.id));
+    const linkWaiting = (link: typeof dependencies[number]) => blockersFor(link.link_type === "FF" || link.link_type === "SF" ? "finish" : "start", [{
+      type: link.link_type, title: link.predecessor_title, status: link.predecessor_status, started: link.predecessor_started, lagDays: link.lag_days,
+      actualStart: link.predecessor_actual_start?.toISOString().slice(0, 10) ?? null, actualFinish: link.predecessor_actual_finish?.toISOString().slice(0, 10) ?? null
+    }], [], { on: today, workDays })[0]?.text ?? null;
     return {
       ...node,
       related: {
-        activities: activities.map((activity) => ({ ...activity, ...readiness.get(activity.id)! })),
+        activities: activities.map((activity) => ({ ...activity, ...readiness.get(activity.id)!, ...sequence.get(activity.id)! })).sort((a, b) => a.sequence_rank - b.sequence_rank),
         boq_items: boq, work_orders: workOrders, documents, progress_percent: progress[0]?.percent ?? null,
-        predecessors: dependencies.filter((link) => !link.predecessor_inside),
+        work_order_list: workOrderList,
+        materials: plan.lines.filter((line) => (line.activity_id && activityIds.has(line.activity_id)) || (line.boq_item_id && boqIds.has(line.boq_item_id))),
+        predecessors: dependencies.filter((link) => !link.predecessor_inside).map((link) => ({ ...link, waiting: linkWaiting(link) })),
         successors: dependencies.filter((link) => !link.successor_inside),
         internal_links: dependencies.filter((link) => link.predecessor_inside && link.successor_inside).length,
         hold_points: holdPoints

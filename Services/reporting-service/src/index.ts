@@ -1,4 +1,4 @@
-import { calculateEarnedValue, createService, ENTITY_KEYS, entitySummary, plannedPercent, Prisma, type EarnedValueItem } from "@cems/shared";
+import { calculateEarnedValue, createService, ENTITY_KEYS, entitySummary, loadMaterialPlan, plannedPercent, Prisma, URGENT_MATERIAL_ALERTS, type EarnedValueItem } from "@cems/shared";
 
 const service = createService("reporting", 4005);
 const { app, db, projectContext } = service;
@@ -10,7 +10,7 @@ app.get("/projects/:projectId/summary", async (request, reply) => {
   if (!context) return;
   const projectId = context.projectId;
 
-  const [summaries, orders, dailyLogs, constraintRow, approvals, cost, shortages, stock] = await Promise.all([
+  const [summaries, orders, dailyLogs, constraintRow, approvals, cost, materialPlan, stock] = await Promise.all([
     Promise.all(ENTITY_KEYS.map(async (key) => [key, await entitySummary(db, key, projectId)] as const)),
     db.workOrder.groupBy({ by: ["status"], where: { project_id: projectId }, _count: { _all: true } }),
     db.$queryRaw<Array<{ status: string; count: bigint }>>(Prisma.sql`
@@ -35,24 +35,7 @@ app.get("/projects/:projectId/summary", async (request, reply) => {
         coalesce((select sum(remaining) from public.commitments where project_id = ${projectId}::uuid), 0)::float8 as committed,
         coalesce((select sum(amount) from public.cost_transactions where project_id = ${projectId}::uuid), 0)::float8 as actual
     `),
-    db.$queryRaw<Array<{ count: bigint }>>(Prisma.sql`
-      with required as (
-        select material_id, sum(qty) as qty from public.material_requirements where project_id = ${projectId}::uuid group by material_id
-      ), on_hand as (
-        select material_id, sum(qty) as qty from public.stock_balances where project_id = ${projectId}::uuid group by material_id
-      ), on_order as (
-        select line.material_id, sum(greatest(line.qty - coalesce((
-          select sum(receipt_line.qty_received) from public.goods_receipt_lines receipt_line
-          join public.goods_receipts receipt on receipt.id = receipt_line.receipt_id and receipt.status = 'Posted'
-          where receipt_line.purchase_order_line_id = line.id), 0), 0)) as qty
-        from public.purchase_order_lines line
-        join public.purchase_orders po on po.id = line.purchase_order_id
-        where line.project_id = ${projectId}::uuid and line.material_id is not null and po.status in ('Ordered', 'In transit')
-        group by line.material_id
-      )
-      select count(*)::bigint as count from required left join on_hand using (material_id) left join on_order using (material_id)
-      where required.qty > coalesce(on_hand.qty, 0) + coalesce(on_order.qty, 0)
-    `),
+    loadMaterialPlan(db, projectId),
     db.$queryRaw<Array<{ value: number }>>(Prisma.sql`
       select coalesce(sum(qty * weighted_average_cost), 0)::float8 as value from public.stock_balances where project_id = ${projectId}::uuid and qty > 0
     `)
@@ -73,7 +56,7 @@ app.get("/projects/:projectId/summary", async (request, reply) => {
       rejected_logs: Number(approvalRow?.rejected_logs ?? 0)
     },
     cost: cost[0] ?? { budget: 0, committed: 0, actual: 0 },
-    material_shortages: count(shortages),
+    materials_to_order: materialPlan.lines.filter((line) => URGENT_MATERIAL_ALERTS.includes(line.status)).length,
     stock_value: stock[0]?.value ?? 0
   };
 });

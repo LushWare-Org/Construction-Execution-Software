@@ -79,6 +79,7 @@ export interface ProjectSettings {
   wbs_max_depth: number;
   work_days: number[];
   progress_method: ProgressMethod;
+  material_buffer_days: number;
   updated_by: string;
   created_at: string | null;
   updated_at: string | null;
@@ -128,8 +129,18 @@ export interface ProjectSummary {
   open_constraints?: number;
   approvals?: { daily_logs: number; timesheets: number; requisitions: number; purchase_orders: number; goods_receipts: number; rejected_logs: number };
   cost?: { budget: number; committed: number; actual: number };
-  material_shortages?: number;
+  materials_to_order?: number;
   stock_value?: number;
+}
+
+export interface ReadinessListItem { id: string; code: string; title: string; wbs_code: string | null; start: string }
+export interface ReadinessSummary {
+  today: string;
+  counts: { ready: number; waiting_predecessor: number; waiting_material: number; waiting_approval: number; in_execution: number };
+  ready_this_week: { total: number; items: ReadinessListItem[] };
+  blocked_this_week: { total: number; items: Array<ReadinessListItem & { readiness: string; reason: string | null; ready_from: string | null }> };
+  recently_unblocked: { total: number; items: Array<ReadinessListItem & { on: string; because: string }> };
+  materials: { order_now: number; delivery_late: number; order_soon: number; no_date: number; to_order: number };
 }
 
 export interface ProjectAccess {
@@ -202,13 +213,39 @@ export interface ActivityRecord {
   resources: number;
   readiness: string;
   waiting_on: string[];
+  blockers: ReadinessBlocker[];
+  ready_from: string | null;
+  sequence_no: string | null;
+  sequence_rank: number;
+  after: string[];
   late: boolean;
   resource_lines?: ActivityResource[];
-  links?: Array<{ id: string; link_type: LinkType; lag_days: number; location_name: string | null; direction: "predecessor" | "successor"; activity_id: string; activity_label: string; activity_status: string }>;
+  links?: Array<{ id: string; link_type: LinkType; lag_days: number; location_name: string | null; direction: "predecessor" | "successor"; activity_id: string; activity_label: string; activity_status: string; waiting: string | null }>;
   hold_points?: HoldPoint[];
 }
 
 export type LinkType = "FS" | "SS" | "FF" | "SF";
+export interface SequenceStep { title: string; duration_days: number; link_type: "FS" | "SS"; lag_days: number; hold?: string | null }
+export interface SequenceTemplateInput { name: string; description: string; steps: SequenceStep[] }
+export interface SequenceTemplate extends SequenceTemplateInput { id: string; updated_at: string; updated_by_name: string | null }
+export interface SequencePlan {
+  template: string;
+  package: string;
+  steps: Array<{ index: number; title: string; duration_days: number; existing_id: string | null; existing_label: string | null; start: string; finish: string; hold: string | null }>;
+  links: Array<{ from: number; to: number; link_type: "FS" | "SS"; lag_days: number; status: "new" | "exists" | "loop" }>;
+  create: number;
+  reuse: number;
+  new_links: number;
+  holds_added?: number;
+}
+export type MaterialAlert = "Covered" | "On order" | "Delivery late" | "Not due yet" | "Order soon" | "Order now" | "Too late" | "No date";
+export interface MaterialPlanLine {
+  id: string; material_id: string; material_code: string; material_name: string; unit_code: string | null; lead_time_days: number;
+  qty: number; covered_qty: number; short_qty: number; need_by: string | null; order_by: string | null; arrives: string | null; status: MaterialAlert;
+  activity_id: string | null; activity_code: string | null; activity_title: string | null; activity_status: string | null; boq_item_no: string | null;
+}
+export interface MaterialPlan { today: string; buffer_days: number; lines: MaterialPlanLine[] }
+export interface ReadinessBlocker { kind: "predecessor" | "gap" | "material" | "approval"; text: string; until?: string }
 export const LINK_TYPE_LABELS: Record<LinkType, string> = {
   FS: "Finish to start",
   SS: "Start to start",
@@ -353,15 +390,17 @@ export interface TreeRecord {
 
 export interface WbsDetail extends TreeRecord {
   related: {
-    activities: Array<{ id: string; activity_code: string; title: string; start_date: string; finish_date: string; status: string; percent: number; wbs_code: string; readiness: string; waiting_on: string[] }>;
+    activities: Array<{ id: string; activity_code: string; title: string; start_date: string; finish_date: string; status: string; percent: number; wbs_code: string; readiness: string; waiting_on: string[]; blockers: ReadinessBlocker[]; ready_from: string | null; sequence_no: string | null; sequence_rank: number; after: string[] }>;
     boq_items: Array<{ id: string; item_no: string; description: string; qty: string | number; rate: string | number; amount: string | number; unit: string | null }>;
     work_orders: Array<{ status: string; count: number }>;
     documents: Array<{ id: string; secure_url: string; filename: string | null; mime_type: string | null; created_at: string }>;
     progress_percent: number | null;
-    predecessors: WbsLink[];
+    work_order_list: Array<{ id: string; code: string; title: string; status: string; activity_id: string | null; planned_start: string | null; open_constraints: string[] }>;
+    materials: MaterialPlanLine[];
+    predecessors: Array<WbsLink & { waiting: string | null }>;
     successors: WbsLink[];
     internal_links: number;
-    hold_points: Array<{ id: string; type: string; description: string; due_date: string | null; source_entity: string | null; required_for?: string; activity_label?: string | null }>;
+    hold_points: Array<{ id: string; type: string; description: string; due_date: string | null; source_entity: string | null; required_for?: string; activity_label?: string | null; work_order_code?: string | null; source_title?: string | null }>;
   };
 }
 
@@ -624,6 +663,13 @@ export const api = {
     request<Row>(`/projects/${projectId}/hold-points/${holdId}/${command}`, { method: "POST" }),
   deleteHoldPoint: (projectId: string, holdId: string) => request<null>(`/projects/${projectId}/hold-points/${holdId}`, { method: "DELETE" }),
   deleteScheduleLink: (projectId: string, linkId: string) => request<null>(`/projects/${projectId}/schedule/links/${linkId}`, { method: "DELETE" }),
+  getReadinessSummary: (projectId: string) => request<ReadinessSummary>(`/projects/${projectId}/readiness-summary`),
+  listSequenceTemplates: () => request<SequenceTemplate[]>("/projects/sequence-templates"),
+  createSequenceTemplate: (input: SequenceTemplateInput) => request<SequenceTemplate>("/projects/sequence-templates", { method: "POST", body: JSON.stringify(input) }),
+  updateSequenceTemplate: (id: string, input: SequenceTemplateInput) => request<SequenceTemplate>(`/projects/sequence-templates/${id}`, { method: "PUT", body: JSON.stringify(input) }),
+  deleteSequenceTemplate: (id: string) => request<null>(`/projects/sequence-templates/${id}`, { method: "DELETE" }),
+  applySequence: (projectId: string, packageId: string, input: { template_id: string; start_date: string; dry_run?: boolean }) =>
+    request<SequencePlan>(`/projects/${projectId}/wbs/${packageId}/apply-sequence`, { method: "POST", body: JSON.stringify(input) }),
   getProgress: (projectId: string) => request<Progress>(`${servicePath("reporting", projectId)}/progress`),
   listPlant: (projectId: string) => request<Row[]>(`/resources/projects/${projectId}/plant`),
   listRequisitionLines: (projectId: string, id: string) => request<Row[]>(`/resources/projects/${projectId}/requisitions/${id}/lines`),
@@ -670,7 +716,7 @@ export const api = {
   listMaterialRequirements: (projectId: string) => request<Array<Record<string, unknown>>>(`/resources/projects/${projectId}/material-requirements`),
   createMaterialRequirement: (projectId: string, input: { material_id?: string | null; boq_item_id?: string | null; activity_id?: string | null; qty: number; need_by?: string | null }) =>
     request<Record<string, unknown>>(`/resources/projects/${projectId}/material-requirements`, { method: "POST", body: JSON.stringify(input) }),
-  getMaterialShortages: (projectId: string) => request<Array<Record<string, unknown>>>(`/resources/projects/${projectId}/material-requirements/shortage`),
+  getMaterialPlan: (projectId: string) => request<MaterialPlan>(`/resources/projects/${projectId}/material-requirements/plan`),
   listRequisitions: (projectId: string) => request<Array<Record<string, unknown>>>(`/resources/projects/${projectId}/requisitions`),
   createRequisition: (projectId: string, input: { need_by?: string | null; lines: Array<Record<string, unknown>> }) =>
     request<Record<string, unknown>>(`/resources/projects/${projectId}/requisitions`, { method: "POST", body: JSON.stringify(input) }),
@@ -709,7 +755,7 @@ export const api = {
   listLabourRates: () => request<Array<Record<string, unknown>>>("/cost/company/labour-rates"),
   listEquipmentRates: () => request<Array<Record<string, unknown>>>("/cost/company/equipment-rates"),
   getProjectSettings: (projectId: string) => request<ProjectSettings>(`/projects/${projectId}/settings`),
-  saveProjectSettings: (projectId: string, input: Pick<ProjectSettings, "name" | "timezone" | "currency" | "notes" | "wbs_max_depth" | "work_days" | "progress_method">) =>
+  saveProjectSettings: (projectId: string, input: Pick<ProjectSettings, "name" | "timezone" | "currency" | "notes" | "wbs_max_depth" | "work_days" | "progress_method" | "material_buffer_days">) =>
     request<ProjectSettings>(`/projects/${projectId}/settings`, { method: "PUT", body: JSON.stringify(input) }),
   listProjectMemberships: (projectId: string) => request<ProjectMembership[]>(`/projects/${projectId}/memberships`),
   listProjectPeople: (projectId: string) => request<Array<{ id: string; email: string; full_name: string }>>(`/projects/${projectId}/people`),

@@ -3,6 +3,7 @@ import type { AuthUser } from "../lib/auth";
 import { Activity, Bell, Check, ChevronDown, Construction, LogOut, Settings, UserRound } from "lucide-react";
 import { api, type AppNotification, type Project, type PublicBranding } from "../lib/api";
 import type { ModuleName, WorkOrder } from "./workspace/modules/types";
+import { moduleTitles } from "./workspace/modules/moduleRoutes";
 
 const notificationTargets: Record<string, ModuleName> = {
   daily_log: "Daily Logs", timesheet: "Workforce", requisition: "Materials & Procurement", purchase_order: "Materials & Procurement",
@@ -107,11 +108,11 @@ export function Navbar({
   }
 
   return (
-    <header ref={navbarRef} className="sticky top-0 z-20 flex min-h-16 items-center justify-between gap-3 border-b border-white/10 bg-gradient-to-r from-[#193d68] to-[#102c4d] px-4 text-white shadow-sm sm:px-5">
+    <header ref={navbarRef} className="sticky top-0 z-20 flex h-14 items-center justify-between gap-3 border-b border-white/10 bg-[#173b63] px-4 text-white shadow-sm sm:px-5">
       <div className="hidden min-w-0 items-center gap-3 md:flex">
         <span className="font-display text-sm font-extrabold">{branding.name}</span>
         <span className="h-5 w-px bg-white/30" />
-        <span className="truncate text-sm font-semibold text-blue-50">{activeModule}</span>
+        <span className="truncate text-sm font-semibold text-blue-50">{moduleTitles[activeModule]}</span>
       </div>
 
       <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
@@ -125,15 +126,15 @@ export function Navbar({
           >
             <Construction size={16} className="shrink-0 text-blue-700" />
             <span className="grid min-w-0 flex-1 gap-0 text-left">
-              <small className="text-[8px] font-bold uppercase tracking-wider text-slate-400">Project</small>
+              <small className="text-xs font-semibold text-slate-600">Project</small>
               <strong className="truncate text-xs font-bold text-slate-800">{projectLabel}</strong>
             </span>
-            <ChevronDown size={14} className={`shrink-0 text-slate-400 transition ${showProjects ? "rotate-180" : ""}`} />
+            <ChevronDown size={14} className={`shrink-0 text-slate-500 transition ${showProjects ? "rotate-180" : ""}`} />
           </button>
 
           {showProjects && (
             <div className="absolute right-0 top-13 z-40 min-w-72 rounded-lg border border-slate-200 bg-white p-2 text-slate-800 shadow-2xl">
-              <p className="px-2 pb-2 pt-1 text-[9px] font-bold uppercase tracking-wider text-slate-400">Active project</p>
+              <p className="px-2 pb-2 pt-1 text-xs font-bold text-slate-500">Active project</p>
               {projects.map((project) => (
                 <button
                   key={project.id}
@@ -156,12 +157,12 @@ export function Navbar({
             title="Notifications"
             aria-expanded={showNotifications}
             onClick={() => { if (!showNotifications) void loadNotifications(); setShowNotifications((show) => !show); setShowProjects(false); setShowAccount(false); }}
-            className="relative grid size-10 place-items-center rounded-md border border-white/10 text-white transition hover:border-white/20 hover:bg-white/10 focus-visible:outline-offset-1"
+            className="relative grid size-9 place-items-center rounded-md border border-white/10 text-white transition hover:border-white/20 hover:bg-white/10 focus-visible:outline-offset-1"
           >
             <Bell size={18} strokeWidth={1.8} />
             {badge > 0 && (
               <span
-                className="absolute -right-0.5 -top-0.5 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-red-500 px-1 text-[9px] font-extrabold leading-none tabular-nums text-white ring-2 ring-[#15385f]"
+                className="absolute -right-0.5 -top-0.5 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-red-500 px-1 text-[10px] font-extrabold leading-none tabular-nums text-white ring-2 ring-[#15385f]"
               >
                 {badge > 99 ? "99+" : badge}
               </span>
@@ -182,17 +183,17 @@ export function Navbar({
                     <span className={`mt-1.5 size-2 shrink-0 rounded-full ${item.read_at ? "bg-slate-300" : "bg-blue-600"}`} />
                     <span className="min-w-0 flex-1">
                       <strong className={`block text-xs ${item.read_at ? "font-semibold text-slate-700" : "text-slate-900"}`}>{item.title}</strong>
-                      {item.message && <small className="mt-0.5 block text-[11px] text-slate-500">{item.message}</small>}
-                      <small className="mt-1 block text-[10px] text-slate-400">{timeAgo(item.created_at)}</small>
+                      {item.message && <small className="mt-0.5 block text-xs text-slate-500">{item.message}</small>}
+                      <small className="mt-1 block text-xs text-slate-500">{timeAgo(item.created_at)}</small>
                     </span>
                   </button>
                 ))}
                 {blocked.length > 0 && <>
-                  <p className="bg-slate-50 px-4 py-2 text-[10px] font-bold uppercase tracking-wide text-slate-500">Needs attention</p>
+                  <p className="bg-slate-50 px-4 py-2 text-xs font-bold text-slate-500">Needs attention</p>
                   {blocked.slice(0, 5).map((order) => (
                     <button key={order.code} type="button" onClick={() => { onNavigate("Work Orders"); setShowNotifications(false); }} className="flex w-full gap-3 border-b border-slate-100 px-4 py-3 text-left hover:bg-slate-50">
                       <span className="mt-1.5 size-2 shrink-0 rounded-full bg-red-500" />
-                      <span className="min-w-0"><strong className="block text-xs">{order.code} is blocked</strong><small className="mt-0.5 block truncate text-[11px] text-slate-500">{order.activity}</small></span>
+                      <span className="min-w-0"><strong className="block text-xs">{order.code} is blocked</strong><small className="mt-0.5 block truncate text-xs text-slate-500">{order.activity}</small></span>
                     </button>
                   ))}
                 </>}
@@ -217,7 +218,7 @@ export function Navbar({
             </span>
             <span className="hidden max-w-36 sm:block">
               <strong className="block truncate text-xs">{session?.email ?? "Project Manager"}</strong>
-              <small className="block text-[9px] text-blue-100/70">Account</small>
+              <small className="block text-xs text-blue-100/70">Account</small>
             </span>
             <ChevronDown size={14} className={`hidden text-blue-100 transition sm:block ${showAccount ? "rotate-180" : ""}`} />
           </button>
@@ -226,7 +227,7 @@ export function Navbar({
             <div className="absolute right-0 top-12 z-40 w-64 rounded-lg border border-slate-200 bg-white p-2 text-slate-800 shadow-2xl">
               <div className="border-b border-slate-100 px-3 py-2.5">
                 <p className="truncate text-xs font-bold">{session?.email ?? "Project Manager"}</p>
-                <p className="mt-1 text-[9px] text-slate-400">Project workspace account</p>
+                <p className="mt-1 text-xs text-slate-500">Project workspace account</p>
               </div>
               <button type="button" onClick={() => { onOpenAccountSettings(); setShowAccount(false); }} className="mt-1 flex w-full items-center gap-2 rounded-md px-3 py-2.5 text-left text-xs hover:bg-slate-50"><Settings size={15} className="text-slate-500" />Account settings</button>
               <button type="button" onClick={() => { onOpenProfile(); setShowAccount(false); }} className="flex w-full items-center gap-2 rounded-md px-3 py-2.5 text-left text-xs hover:bg-slate-50"><UserRound size={15} className="text-slate-500" />Profile</button>

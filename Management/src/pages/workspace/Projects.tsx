@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
-import { Activity, CheckCircle2, Clock3, FolderKanban } from "lucide-react";
+import { Activity, CheckCircle2, Clock3, FolderKanban, Pencil } from "lucide-react";
 import type { Project, ProjectStatus } from "../../lib/api";
-import { Dialog, Empty, MetricCompact, ModuleFrame, Pagination, Panel, Pill, Select, TableToolbar, day, inputClass, labelClass, linkButtonClass, tdClass, thClass, useAction, usePage } from "./modules/components";
+import { Dialog, Empty, iconButtonClass, Req, MetricCompact, ModuleFrame, Pagination, Panel, Pill, Select, TableToolbar, day, inputClass, labelClass, linkButtonClass, tdClass, thClass, useAction, usePage } from "./modules/components";
 import type { ModulePageProps } from "./modules/types";
 
 const statuses: Array<{ value: ProjectStatus; label: string }> = [
@@ -26,17 +26,17 @@ export function Projects({ projects, projectLabel, search, onSearch, onCreatePro
     <Panel title="Project register" icon={FolderKanban}>
       <div className="p-3"><TableToolbar search={search} onSearch={onSearch} placeholder="Search projects…" filterValue={statusFilter} onFilterChange={setStatusFilter} filterOptions={statuses} filterLabel="All statuses" /></div>
       {filtered.length === 0 ? <Empty>No projects match your search.</Empty> : <div className="overflow-x-auto"><table className="w-full min-w-[640px] border-collapse text-left">
-        <thead><tr>{["Project", "Status", "Created", "Last updated", ""].map((heading) => <th key={heading} className={thClass}>{heading}</th>)}</tr></thead>
+        <thead><tr>{["Project", "Status", "Created", "Last updated", "Actions"].map((heading) => <th key={heading} className={`${thClass} ${heading === "Actions" ? "text-right" : ""}`}>{heading}</th>)}</tr></thead>
         <tbody>{rows.map((project) => {
           const current = project.id === selectedProjectId;
           return <tr key={project.id} className={`cursor-pointer border-t border-slate-100 ${current ? "bg-blue-50" : "hover:bg-slate-50"}`} onClick={() => { if (!current) onSelectProject(project.id); }}>
-            <td className={tdClass}><strong className="text-slate-800">{project.name}</strong>{current && <small className="ml-2 text-[10px] font-bold uppercase text-blue-700">Current</small>}</td>
+            <td className={tdClass}><strong className="text-slate-800">{project.name}</strong>{current && <small className="ml-2 rounded-full bg-blue-50 px-2 py-0.5 text-xs font-semibold text-blue-700">Current</small>}</td>
             <td className={tdClass}><Pill tone={project.status === "active" ? "green" : project.status === "on_hold" ? "amber" : undefined}>{statusLabel(project.status)}</Pill></td>
             <td className={tdClass}>{day(project.created_at)}</td>
             <td className={tdClass}>{day(project.updated_at)}</td>
-            <td className={`${tdClass} text-right`}><div className="flex justify-end gap-3">
+            <td className={`${tdClass} text-right`}><div className="flex items-center justify-end gap-3">
               {current ? <button type="button" className={linkButtonClass} onClick={(event) => { event.stopPropagation(); onNavigate("Dashboard"); }}>Open dashboard</button> : <button type="button" className={linkButtonClass} onClick={(event) => { event.stopPropagation(); onSelectProject(project.id); }}>Work on this</button>}
-              <button type="button" className="text-xs font-bold text-slate-600" onClick={(event) => { event.stopPropagation(); setEditing(project); }}>Edit</button>
+              <button type="button" className={iconButtonClass} title="Edit" aria-label="Edit" onClick={(event) => { event.stopPropagation(); setEditing(project); }}><Pencil size={15} /></button>
             </div></td>
           </tr>;
         })}</tbody>
@@ -56,7 +56,7 @@ function EditProjectDialog({ project, onClose, onSave }: { project: Project; onC
     await action.run(() => onSave({ name: name.trim(), status }));
   }
   return <Dialog title={`Edit ${project.name}`} onClose={onClose} onSubmit={submit} busy={action.busy} error={action.error}>
-    <label className={labelClass}>Project name<input required value={name} onChange={(event) => setName(event.target.value)} className={inputClass} /></label>
+    <label className={labelClass}><span>Project name<Req /></span><input required value={name} onChange={(event) => setName(event.target.value)} className={inputClass} /></label>
     <label className={labelClass}>Status<Select value={status} onChange={(value) => setStatus(value as ProjectStatus)} options={statuses} /></label>
   </Dialog>;
 }

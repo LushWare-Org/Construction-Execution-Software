@@ -23,7 +23,7 @@ export const PROJECTS_ENTITIES = {
     fields: [
       { key: "title", label: "Activity", type: "text", required: true },
       { key: "description", label: "Notes", type: "longtext" },
-      { key: "wbs_package_id", label: "Work package (old list)", type: "ref", ref: "wbs_packages" },
+      { key: "wbs_package_id", label: "Old work package", type: "ref", ref: "wbs_packages" },
       { key: "wbs_node_id", label: "WBS item", type: "text" },
       { key: "start_date", label: "Start", type: "date", required: true },
       { key: "finish_date", label: "Finish", type: "date", required: true },
