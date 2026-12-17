@@ -50,8 +50,8 @@ export function blockersFor(stage: "start" | "finish", predecessors: readonly Pr
   const blockers: Blocker[] = [];
   const [afterFinish, afterStart]: LinkType[] = stage === "start" ? ["FS", "SS"] : ["FF", "SF"];
   for (const predecessor of predecessors) {
-    if (predecessor.type === afterFinish && !finished(predecessor.status)) blockers.push({ kind: "predecessor", text: `${predecessor.title} must finish first (${afterFinish})` });
-    else if (predecessor.type === afterStart && !started(predecessor)) blockers.push({ kind: "predecessor", text: `${predecessor.title} must start first (${afterStart})` });
+    if (predecessor.type === afterFinish && !finished(predecessor.status)) blockers.push({ kind: "predecessor", text: `${predecessor.title} must finish first` });
+    else if (predecessor.type === afterStart && !started(predecessor)) blockers.push({ kind: "predecessor", text: `${predecessor.title} must start first` });
     else if ((predecessor.type === afterFinish || predecessor.type === afterStart) && options.on) {
       const until = gapEnds(predecessor, options.workDays);
       if (until && options.on < until) blockers.push({ kind: "gap", until, text: `${predecessor.title} + ${predecessor.lagDays} working day gap: not before ${until}` });

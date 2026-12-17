@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState, type FormEvent } from "react";
 import { ChevronDown, ChevronRight, Clock, GitBranch, Package, ShieldAlert } from "lucide-react";
 import { api, type MaterialAlert, type ReadinessBlocker, type SequencePlan, type SequenceTemplate } from "../../../lib/api";
-import { Dialog, Pill, day } from "./components";
+import { Dialog, Pill, day, inputClass, labelClass } from "./components";
 
 export interface ReadinessRow {
   id: string;
@@ -35,34 +35,36 @@ export const materialAlertHelp: Record<MaterialAlert, string> = {
 };
 export const needsOrdering = (line: { short_qty: number; status: MaterialAlert }) => line.short_qty > 0 && line.status !== "Not due yet";
 
+export const readinessLabels: Record<string, string> = { "Waiting for predecessor": "Waiting for earlier work", "Waiting for approval": "Waiting for a check", "In execution": "Under way" };
 const blockerIcon ={ predecessor: GitBranch, gap: Clock, material: Package, approval: ShieldAlert };
 const blockerLabel = { predecessor: "Work before", gap: "Waiting time", material: "Material", approval: "Approval" };
 
 export function ReadinessToggle({ row, open, onToggle }: { row: ReadinessRow; open: boolean; onToggle: () => void }) {
-  if (row.blockers.length === 0) return <Pill tone={readinessTone(row.readiness)}>{row.readiness}</Pill>;
-  return <button type="button" aria-expanded={open} onClick={(event) => { event.stopPropagation(); onToggle(); }} className="inline-flex items-center gap-1 text-left">
-    <Pill tone={readinessTone(row.readiness)}>{row.readiness} · {row.blockers.length}</Pill>
-    {open ? <ChevronDown size={13} className="text-slate-500" /> : <ChevronRight size={13} className="text-slate-500" />}
+  const label = readinessLabels[row.readiness] ?? row.readiness;
+  if (row.blockers.length === 0) return <Pill tone={readinessTone(row.readiness)}>{label}</Pill>;
+  return <button type="button" aria-expanded={open} title={open ? "Hide why" : "Show why"} onClick={(event) => { event.stopPropagation(); onToggle(); }} className="inline-flex min-h-9 items-center gap-1 text-left">
+    <Pill tone={readinessTone(row.readiness)}>{label} · {row.blockers.length}</Pill>
+    {open ? <ChevronDown size={16} className="text-slate-500" /> : <ChevronRight size={16} className="text-slate-500" />}
   </button>;
 }
 
 export function BlockerList({ row }: { row: ReadinessRow }) {
-  return <div className="grid gap-1.5 rounded-md border border-amber-200 bg-amber-50/60 px-3 py-2">
-    <p className="text-[10px] font-bold uppercase tracking-wider text-amber-800">Why {row.activity_code} cannot start yet</p>
-    <ul className="grid gap-1">{row.blockers.map((blocker) => {
+  return <div className="grid gap-2 rounded-lg border border-amber-200 bg-amber-50/60 px-4 py-3">
+    <p className="text-sm font-semibold text-amber-900">Why {row.activity_code} cannot start yet</p>
+    <ul className="grid gap-1.5">{row.blockers.map((blocker) => {
       const Icon = blockerIcon[blocker.kind];
-      return <li key={blocker.text} className="flex items-start gap-2 text-xs text-slate-700">
-        <Icon size={13} className="mt-0.5 shrink-0 text-amber-700" />
-        <span><strong className="text-slate-500">{blockerLabel[blocker.kind]}:</strong> {blocker.text}</span>
+      return <li key={blocker.text} className="flex items-start gap-2 text-sm text-slate-700">
+        <Icon size={16} className="mt-0.5 shrink-0 text-amber-700" />
+        <span><strong className="font-semibold text-slate-600">{blockerLabel[blocker.kind]}:</strong> {blocker.text}</span>
       </li>;
     })}</ul>
-    {row.ready_from && <p className="text-xs font-semibold text-slate-700">Can start from {day(row.ready_from)} if nothing else changes.</p>}
+    {row.ready_from && <p className="text-sm font-semibold text-slate-700">Can start from {day(row.ready_from)} if nothing else changes.</p>}
   </div>;
 }
 
 export function StepCell({ row }: { row: ReadinessRow }) {
-  if (!row.sequence_no) return <span className="text-xs text-slate-400" title="Not linked to other activities in this package">—</span>;
-  return <span className="whitespace-nowrap"><strong className="text-slate-800">{row.sequence_no}</strong>{row.after.length > 0 && <small className="block text-[10px] text-slate-500">after {row.after.join(", ")}</small>}</span>;
+  if (!row.sequence_no) return <span className="text-xs text-slate-500" title="Not linked to other activities in this package">—</span>;
+  return <span className="whitespace-nowrap"><strong className="text-slate-800">{row.sequence_no}</strong>{row.after.length > 0 && <small className="block text-xs text-slate-500">after {row.after.join(", ")}</small>}</span>;
 }
 
 export function useExpanded() {
@@ -76,12 +78,12 @@ export function ActivitySequence({ activities }: { activities: ReadinessRow[] })
   const firstLoose = activities.findIndex((row) => !row.sequence_no);
   return <ol className="grid gap-1 border-l-2 border-slate-200 py-1 pl-3">
     {activities.map((row, index) => <Fragment key={row.id}>
-      {index === firstLoose && index > 0 && <li className="pt-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Not sequenced</li>}
+      {index === firstLoose && index > 0 && <li className="pt-1 text-xs font-bold text-slate-500">Not sequenced</li>}
       <li className={`grid gap-1 ${row.status === "Cancelled" ? "opacity-60" : ""}`}>
         <div className="grid grid-cols-[44px_1fr_auto] items-center gap-2 sm:grid-cols-[44px_1fr_170px_auto]">
           <StepCell row={row} />
           <span className="min-w-0 truncate text-xs"><strong className="text-blue-700">{row.activity_code}</strong> <span className={row.status === "Cancelled" ? "line-through" : ""}>{row.title}</span></span>
-          <span className="hidden text-[11px] text-slate-500 sm:block">{day(row.start_date)} → {day(row.finish_date)}</span>
+          <span className="hidden text-xs text-slate-500 sm:block">{day(row.start_date)} → {day(row.finish_date)}</span>
           <ReadinessToggle row={row} open={expanded.isOpen(row.id)} onToggle={() => expanded.toggle(row.id)} />
         </div>
         {expanded.isOpen(row.id) && <div className="ml-[52px]"><BlockerList row={row} /></div>}
@@ -90,8 +92,8 @@ export function ActivitySequence({ activities }: { activities: ReadinessRow[] })
   </ol>;
 }
 
-const fieldClass = "rounded border border-slate-300 bg-white px-3 py-2 text-sm font-normal";
-const fieldLabel = "grid gap-1 text-xs font-semibold text-slate-700";
+const fieldClass = inputClass;
+const fieldLabel = labelClass;
 const linkStatus = { new: { label: "Will link", tone: "green" }, exists: { label: "Already linked", tone: undefined }, loop: { label: "Skipped: would make a loop", tone: "amber" } } as const;
 
 export function ApplySequenceDialog({ projectId, packageId, packages, defaultStart, onClose, onApplied }: {
@@ -136,9 +138,10 @@ export function ApplySequenceDialog({ projectId, packageId, packages, defaultSta
     finally { setBusy(false); }
   }
 
-  return <Dialog wide title="Apply a work sequence" eyebrow="SEQUENCE" onClose={onClose} onSubmit={submit} busy={busy} submitLabel="Apply sequence" error={error}>
+  return <Dialog inline title="Apply a standard work sequence" onClose={onClose} onSubmit={submit} busy={busy} submitLabel="Apply sequence" error={error}>
+    <p className="max-w-3xl text-sm text-slate-600">A sequence is a saved list of steps in the usual order, for example formwork → rebar → inspection → concrete. Applying it adds the missing activities and links them in that order.</p>
     {templates?.length === 0 ? <p className="text-sm text-slate-600">No sequences yet. A company administrator can add them in Settings → Work sequences.</p> : <>
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid max-w-4xl gap-4 sm:grid-cols-3">
         <label className={fieldLabel}>Sequence<select required value={templateId} onChange={(event) => setTemplateId(event.target.value)} className={fieldClass}>
           <option value="">{templates ? "Choose…" : "Loading…"}</option>{templates?.map((template) => <option key={template.id} value={template.id}>{template.name} ({template.steps.length} steps)</option>)}
         </select></label>
@@ -147,14 +150,14 @@ export function ApplySequenceDialog({ projectId, packageId, packages, defaultSta
         </select></label>}
         <label className={fieldLabel}>First step starts<input required type="date" value={start} onChange={(event) => setStart(event.target.value)} className={fieldClass} /></label>
       </div>
-      {preview && <div className="grid gap-2">
-        <p className="text-xs text-slate-600">In <strong>{preview.package}</strong>: {preview.create} new activit{preview.create === 1 ? "y" : "ies"}, {preview.reuse} already there (matched by name, dates kept), {preview.new_links} new link{preview.new_links === 1 ? "" : "s"}.</p>
+      {preview && <div className="grid max-w-4xl gap-2">
+        <p className="text-sm text-slate-700">In <strong>{preview.package}</strong>: {preview.create} new activit{preview.create === 1 ? "y" : "ies"}, {preview.reuse} already there (matched by name, dates kept), {preview.new_links} new link{preview.new_links === 1 ? "" : "s"}.</p>
         <ol className="grid gap-1 rounded border border-slate-200 p-2 text-sm">{preview.steps.map((step) => {
           const link = preview.links.find((item) => item.to === step.index);
           return <li key={step.index} className="grid gap-0.5 border-b border-slate-100 py-1.5 last:border-0">
-            {link && <span className="text-[11px] text-slate-500">{link.link_type === "SS" ? "after previous starts" : "after previous finishes"}{link.lag_days > 0 ? `, wait ${link.lag_days} working day${link.lag_days === 1 ? "" : "s"}` : ""} · <Pill tone={linkStatus[link.status].tone}>{linkStatus[link.status].label}</Pill></span>}
+            {link && <span className="text-xs text-slate-500">{link.link_type === "SS" ? "after previous starts" : "after previous finishes"}{link.lag_days > 0 ? `, wait ${link.lag_days} working day${link.lag_days === 1 ? "" : "s"}` : ""} · <Pill tone={linkStatus[link.status].tone}>{linkStatus[link.status].label}</Pill></span>}
             <span className="flex flex-wrap items-center gap-2">
-              <span className="w-6 text-xs font-bold text-slate-400">{step.index + 1}</span>
+              <span className="w-6 text-xs font-bold text-slate-500">{step.index + 1}</span>
               <span className="font-semibold text-slate-800">{step.existing_label ?? step.title}</span>
               <Pill tone={step.existing_id ? undefined : "blue"}>{step.existing_id ? "Existing" : "New"}</Pill>
               <span className="text-xs text-slate-500">{day(step.start)} → {day(step.finish)}</span>
@@ -162,7 +165,7 @@ export function ApplySequenceDialog({ projectId, packageId, packages, defaultSta
             </span>
           </li>;
         })}</ol>
-        <p className="text-[11px] text-slate-500">Nothing is deleted or moved. You can change dates, links and hold points afterwards in Planning & Schedule.</p>
+        <p className="text-sm text-slate-600">Nothing is deleted or moved. You can change dates, links and checks afterwards in Schedule.</p>
       </div>}
     </>}
   </Dialog>;

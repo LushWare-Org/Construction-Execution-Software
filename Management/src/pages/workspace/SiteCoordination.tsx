@@ -17,5 +17,5 @@ export function SiteCoordination(props: ModulePageProps) {
     columns: ["type", "priority", "raised_by", "assigned_to", "due_date"],
     suggestions: { raised_by: raisedBy, assigned_to: assignedTo }
   }];
-  return <EntityPage {...props} title="Site Coordination" description="Site issues, RFIs and actions. Link an RFI to a work order under Work Orders → Constraints and the work order stays blocked until the RFI is answered." sections={sections} />;
+  return <EntityPage {...props} title="Site issues" description="Problems and questions from site, and the actions to fix them. Link a question to a work order (Work orders → What is stopping work) and it stays blocked until the question is answered." sections={sections} />;
 }

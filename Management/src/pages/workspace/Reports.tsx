@@ -23,9 +23,9 @@ export function Reports({ projectLabel, selectedProjectId, summary, can }: Modul
   const approvals = summary?.approvals;
   const waiting = approvals ? approvals.daily_logs + approvals.timesheets + approvals.requisitions + approvals.purchase_orders + approvals.goods_receipts : 0;
   const downloads = [
-    { label: "Cost report (CSV)", href: `/api/cost/projects/${selectedProjectId}/cost-report/export.csv`, show: can("cost_items.view") },
-    { label: "Cost ledger (CSV)", href: `/api/cost/projects/${selectedProjectId}/cost-ledger/export.csv`, show: can("cost_items.view") },
-    { label: "Procurement register (Excel)", href: `/api/resources/projects/${selectedProjectId}/procurement/export.xlsx`, show: can("purchase_orders.view") || can("requisitions.view") }
+    { label: "Cost report", href: `/api/cost/projects/${selectedProjectId}/cost-report/export.csv`, show: can("cost_items.view") },
+    { label: "Cost ledger", href: `/api/cost/projects/${selectedProjectId}/cost-ledger/export.csv`, show: can("cost_items.view") },
+    { label: "Procurement register", href: `/api/resources/projects/${selectedProjectId}/procurement/export.xlsx`, show: can("purchase_orders.view") || can("requisitions.view") }
   ].filter((item) => item.show);
   const registers = reportRows.filter(({ entity }) => summary?.entities?.[entity]);
   const { rows: registerRows, ...registerPaging } = usePage(registers);
@@ -38,7 +38,7 @@ export function Reports({ projectLabel, selectedProjectId, summary, can }: Modul
         <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
           <MetricCompact label={progress.data ? `Progress (planned ${pct(progress.data.planned_percent)})` : "Progress"} value={pct(progress.data?.percent_complete ?? null)} icon={ChartNoAxesCombined} tone={progress.data && progress.data.percent_complete + 0.05 < progress.data.planned_percent ? "amber" : "green"} />
           {can("cost_items.view") && cost && <MetricCompact label={`Actual of ${money(cost.budget)} budget`} value={money(cost.actual)} icon={CircleDollarSign} tone={cost.budget > 0 && cost.actual + cost.committed > cost.budget ? "red" : undefined} />}
-          <MetricCompact label="Open site issues and RFIs (Requests for Information)" value={`${openIssues}`} icon={AlertTriangle} tone={openIssues ? "amber" : undefined} />
+          <MetricCompact label="Open site issues and questions" value={`${openIssues}`} icon={AlertTriangle} tone={openIssues ? "amber" : undefined} />
           <MetricCompact label="Failed inspections" value={`${failedInspections}`} icon={ShieldCheck} tone={failedInspections ? "red" : undefined} />
         </div>
 
@@ -47,7 +47,7 @@ export function Reports({ projectLabel, selectedProjectId, summary, can }: Modul
             <table className="w-full text-left"><tbody>
               <Line label="Work orders in progress / blocked" value={`${summary.work_orders.in_progress ?? 0} / ${summary.work_orders.blocked ?? 0}`} />
               <Line label="Work orders complete" value={`${summary.work_orders.completed ?? 0}`} />
-              {progress.data && <Line label="Earned value SPI / CPI" value={`${progress.data.earned_value.spi?.toFixed(2) ?? "—"} / ${progress.data.earned_value.cpi?.toFixed(2) ?? "—"}`} />}
+              {progress.data && <Line label="Schedule / cost index" value={`${progress.data.earned_value.spi?.toFixed(2) ?? "—"} / ${progress.data.earned_value.cpi?.toFixed(2) ?? "—"}`} />}
               {can("cost_items.view") && cost && <Line label="Committed, not yet received" value={money(cost.committed)} />}
               {can("cost_items.view") && cost && <Line label="Forecast remaining budget" value={money(cost.budget - cost.committed - cost.actual)} />}
               <Line label="Material lines to order" value={`${summary.materials_to_order ?? 0}`} />
@@ -71,7 +71,7 @@ export function Reports({ projectLabel, selectedProjectId, summary, can }: Modul
                 <td className={`${tdClass} font-semibold text-slate-800`}>{module}</td>
                 <td className={tdClass}>{definition.title}</td>
                 <td className={tdClass}>{data.count}</td>
-                <td className="px-3 py-2"><div className="flex flex-wrap gap-1">{definition.statuses.filter((status) => data.statuses[status.value]).map((status) => <span key={status.value} className="inline-flex items-center gap-1"><StatusPill definition={definition} status={status.value} /><span className="text-xs text-slate-500">{data.statuses[status.value]}</span></span>)}{data.count === 0 && <span className="text-xs text-slate-400">No records</span>}</div></td>
+                <td className="px-3 py-2"><div className="flex flex-wrap gap-1">{definition.statuses.filter((status) => data.statuses[status.value]).map((status) => <span key={status.value} className="inline-flex items-center gap-1"><StatusPill definition={definition} status={status.value} /><span className="text-xs text-slate-500">{data.statuses[status.value]}</span></span>)}{data.count === 0 && <span className="text-xs text-slate-500">No records</span>}</div></td>
                 <td className="px-3 py-2 text-xs text-slate-600">{definition.fields.filter((field) => field.total).map((field) => <div key={field.key}>{field.label}: <strong className="text-slate-800">{money(data.totals[field.key] ?? 0)}</strong></div>)}</td>
               </tr>;
             })}</tbody>
