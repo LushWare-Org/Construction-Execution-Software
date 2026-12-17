@@ -141,13 +141,13 @@ const orderActions: Record<WorkOrder["status"], Array<{ command: OrderCommand; l
   Complete: [{ command: "reopen", label: "Reopen", tone: "text-slate-700", permission: "work_orders.approve" }]
 };
 
-export function WorkOrderTable({ orders: allOrders, can, onCommand, onEdit, compact = false }: { orders: WorkOrder[]; can: Can; onCommand?: (code: string, command: OrderCommand) => void; onEdit?: (order: WorkOrder) => void; compact?: boolean }) {
+export function WorkOrderTable({ orders: allOrders, can, onCommand, onEdit, compact = false, extra }: { orders: WorkOrder[]; can: Can; onCommand?: (code: string, command: OrderCommand) => void; onEdit?: (order: WorkOrder) => void; compact?: boolean; extra?: (order: WorkOrder) => ReactNode }) {
   const { rows: orders, ...paging } = usePage(allOrders);
   return <><div className="overflow-x-auto"><table className="w-full min-w-[820px] border-collapse text-left"><thead><tr>{["Work order", "Location", "Crew", "Progress (from approved daily logs)", "Status", ...(compact ? [] : ["Actions"])].map((heading) => <th className={tableHeadClass} key={heading}>{heading}</th>)}</tr></thead><tbody>{orders.map((order) => {
     const planned = order.plannedQuantity ?? null;
     const actual = order.actualQuantity ?? 0;
     return <tr key={order.code} className="hover:bg-slate-50">
-      <td className={`${tableCellClass} min-w-56`}><strong className="block text-[10px] text-blue-700">{order.code}</strong><span className="mt-0.5 block text-[11px] text-slate-700">{order.activity}</span></td>
+      <td className={`${tableCellClass} min-w-56`}><strong className="block text-[10px] text-blue-700">{order.code}</strong><span className="mt-0.5 block text-[11px] text-slate-700">{order.activity}</span>{extra?.(order)}</td>
       <td className={tableCellClass}><span className="inline-flex items-center gap-1"><MapPin size={12} className="text-slate-400" />{order.location}</span></td>
       <td className={tableCellClass}>{order.crew}</td>
       <td className={tableCellClass}>{planned ? <div className="grid gap-1"><ProgressBar value={order.status === "Complete" ? 1 : actual / planned} /><small className="text-[10px] text-slate-500">{order.actual} of {order.planned}</small></div> : <small className="text-[10px] text-slate-500">{order.actual} done · no planned quantity</small>}</td>

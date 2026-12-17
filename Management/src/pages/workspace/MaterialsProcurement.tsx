@@ -1,10 +1,11 @@
 import { Fragment, useState, type FormEvent, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, Download, FileText, Package, Plus } from "lucide-react";
-import { api, type Row } from "../../lib/api";
+import { api, type ActivityRecord, type MaterialAlert, type MaterialPlan, type MaterialPlanLine, type Row } from "../../lib/api";
 import {
   Dialog, Empty, Hint, LineGrid, ModuleFrame, Notice, Pagination, Panel, Pill, ProgressBar, Select, TabBar, day, inputClass, labelClass,
-  linkButtonClass, money, num, primaryButtonClass, secondaryButtonClass, tdClass, text, thClass, today, useAction, useLoader, usePage, type GridColumn } from "./modules/components";
+  linkButtonClass, money, num, primaryButtonClass, secondaryButtonClass, takeRemembered, tdClass, text, thClass, today, useAction, useLoader, usePage, type GridColumn } from "./modules/components";
 import { useRefs, type Refs } from "./modules/refs";
+import { materialAlertHelp, materialAlertTone, needsOrdering } from "./modules/readiness";
 import type { Can, ModulePageProps } from "./modules/types";
 
 interface Column { label: string; render: (row: Row) => ReactNode; right?: boolean }
@@ -53,7 +54,7 @@ const tabs = [
 export function MaterialsProcurement({ projectLabel, selectedProjectId, can, summary, onRefresh }: ModulePageProps) {
   const visible = tabs.filter((tab) => can(tab.needs)).map((tab) => tab.name);
   const approvals = summary?.approvals;
-  const [savedTab, setTab] = useState(visible[0] ?? "Bill of Quantities (BOQ)");
+  const [savedTab, setTab] = useState(() => takeRemembered("tab.materials") ?? visible[0] ?? "Bill of Quantities (BOQ)");
   const tab = visible.includes(savedTab) ? savedTab : visible[0];
   const [receiveFrom, setReceiveFrom] = useState<Row | null>(null);
   const refs = useRefs(selectedProjectId, ["materials", "units", "cost-codes", "wbs", "stores", "suppliers", "subcontractors"]);
@@ -61,7 +62,7 @@ export function MaterialsProcurement({ projectLabel, selectedProjectId, can, sum
     Requisitions: can("requisitions.approve") ? approvals?.requisitions : undefined,
     "Purchase orders": can("purchase_orders.approve") ? approvals?.purchase_orders : undefined,
     "Goods receipts": can("goods_receipts.approve") ? approvals?.goods_receipts : undefined,
-    Requirements: summary?.material_shortages
+    Requirements: summary?.materials_to_order
   };
   const props = { projectId: selectedProjectId, can, refs, onChanged: onRefresh };
 
@@ -135,73 +136,98 @@ function BoqDialog({ projectId, refs, row, onClose, onSaved }: { projectId: stri
   </Dialog>;
 }
 
+const alertTone = materialAlertTone;
+const alertHelp = materialAlertHelp;
+const alertOrder: MaterialAlert[] = ["Too late", "Order now", "Delivery late", "Order soon", "No date", "Not due yet", "On order", "Covered"];
+const requestable = needsOrdering;
+const blankRequirement = { material_id: "", qty: "", need_by: "", boq_item_id: "", activity_id: "" };
+type RequirementForm = typeof blankRequirement;
+
 function RequirementsTab({ projectId, can, refs, onChanged }: TabProps) {
   const list = useLoader(() => api.listMaterialRequirements(projectId), [projectId], [] as Row[]);
-  const shortages = useLoader(() => api.getMaterialShortages(projectId), [projectId], [] as Row[]);
+  const plan = useLoader(() => api.getMaterialPlan(projectId), [projectId], null as MaterialPlan | null);
   const boq = useLoader(() => can("boq.view") ? api.listBoq(projectId) : Promise.resolve([] as Row[]), [projectId], [] as Row[]);
+  const activities = useLoader(() => can("schedule_activities.view") ? api.listActivities(projectId) : Promise.resolve([] as ActivityRecord[]), [projectId], [] as ActivityRecord[]);
   const action = useAction();
-  const [form, setForm] = useState({ material_id: "", qty: "", need_by: "", boq_item_id: "" });
+  const [form, setForm] = useState(blankRequirement);
   const [adding, setAdding] = useState(false);
-  const [requirementTab, setRequirementTab] = useState("Shortages");
+  const [requirementTab, setRequirementTab] = useState("Order plan");
   const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<MaterialAlert | "">("");
   const [requestLines, setRequestLines] = useState<RequisitionLine[] | null>(null);
-  const short = shortages.data.filter((row) => Number(row.shortage_qty) > 0);
-  const shownShortages = shortages.data.filter((row) => `${row.code ?? ""} ${row.name ?? ""} ${row.need_by ?? ""}`.toLowerCase().includes(search.toLowerCase()));
+  const lines = plan.data?.lines ?? [];
+  const urgent = lines.filter(requestable);
+  const countOf = (status: MaterialAlert) => lines.filter((line) => line.status === status).length;
+  const shownLines = lines.filter((line) => (!statusFilter || line.status === statusFilter)
+    && `${line.material_code} ${line.material_name} ${line.activity_code ?? ""} ${line.activity_title ?? ""} ${line.boq_item_no ?? ""}`.toLowerCase().includes(search.toLowerCase()));
   const shownRequirements = list.data.filter((row) => `${row.material_code ?? ""} ${row.material_name ?? ""} ${row.boq_item_no ?? ""} ${row.activity_title ?? ""}`.toLowerCase().includes(search.toLowerCase()));
+  const toRequest = (items: MaterialPlanLine[]) => setRequestLines(items.map((line) => ({ material_id: line.material_id, qty: line.short_qty, need_by: line.need_by })));
+  const reloadAll = () => { void list.reload(); void plan.reload(); onChanged(); };
 
   async function add(event: FormEvent) {
     event.preventDefault();
-    const created = await action.run(() => api.createMaterialRequirement(projectId, { material_id: form.material_id, qty: Number(form.qty), need_by: form.need_by || null, boq_item_id: form.boq_item_id || null }), "Requirement added.");
-    if (created) { setAdding(false); setForm({ material_id: "", qty: "", need_by: "", boq_item_id: "" }); void list.reload(); void shortages.reload(); onChanged(); }
+    const created = await action.run(() => api.createMaterialRequirement(projectId, { material_id: form.material_id, qty: Number(form.qty), need_by: form.activity_id ? null : form.need_by || null, boq_item_id: form.boq_item_id || null, activity_id: form.activity_id || null }), "Requirement added.");
+    if (created) { setAdding(false); setForm(blankRequirement); reloadAll(); }
   }
   async function remove(row: Row) {
     if (!window.confirm("Remove this requirement?")) return;
-    if (await action.run(() => api.deleteMaterialRequirement(projectId, String(row.id)), "Requirement removed.") !== undefined) { void list.reload(); void shortages.reload(); onChanged(); }
+    if (await action.run(() => api.deleteMaterialRequirement(projectId, String(row.id)), "Requirement removed.") !== undefined) reloadAll();
   }
 
   return <div className="grid gap-3">
-    <Notice error={action.error ?? list.error} notice={action.notice} onClose={action.clear} />
-    <section className="rounded-md border border-slate-200 bg-white"><TabBar tabs={["Shortages", "Requirements"]} active={requirementTab} onChange={(value) => { setRequirementTab(value); setSearch(""); }} counts={{ Shortages: short.length }} /></section>
-    {requirementTab === "Shortages" && <Panel title={`Shortages (${short.length})`} icon={Package} action={short.length && can("requisitions.create") ? "Request all shortages" : undefined} onAction={() => setRequestLines(short.map((row) => ({ material_id: String(row.material_id), qty: Number(row.shortage_qty), need_by: needBy(row) })))} primaryAction>
-      <div className="grid gap-2 px-3 pt-3"><Hint>Short = required − in stock − already on order (ordered but not yet received). Sorted by the earliest need-by date.</Hint><label className="flex h-9 max-w-sm items-center rounded border border-slate-200 px-3"><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search shortages…" className="w-full text-sm text-slate-700 outline-none" /></label></div>
-      <RowsTable rows={shownShortages.map((row) => ({ ...row, id: row.material_id }))} empty="No shortages match." columns={[
-        { label: "Material", render: (row) => `${text(row.code)} — ${text(row.name)}` },
-        { label: "Need by", render: (row) => row.need_by ? <span className={String(row.need_by).slice(0, 10) < today() && Number(row.shortage_qty) > 0 ? "font-semibold text-red-700" : ""}>{day(row.need_by)}</span> : "—" },
-        { label: "Required", right: true, render: (row) => num(row.required_qty) },
-        { label: "In stock", right: true, render: (row) => num(row.on_hand_qty) },
-        { label: "On order", right: true, render: (row) => num(row.on_order_qty) },
-        { label: "Short", right: true, render: (row) => Number(row.shortage_qty) > 0 ? <Pill tone="red">{num(row.shortage_qty)}</Pill> : <Pill tone="green">Covered</Pill> }
-      ]} actions={can("requisitions.create") ? (row) => Number(row.shortage_qty) > 0 ? <button type="button" className={linkButtonClass} onClick={() => setRequestLines([{ material_id: String(row.material_id), qty: Number(row.shortage_qty), need_by: needBy(row) }])}>Request</button> : null : undefined} />
+    <Notice error={action.error ?? list.error ?? plan.error} notice={action.notice} onClose={action.clear} />
+    <section className="rounded-md border border-slate-200 bg-white"><TabBar tabs={["Order plan", "Requirements"]} active={requirementTab} onChange={(value) => { setRequirementTab(value); setSearch(""); }} counts={{ "Order plan": urgent.length }} /></section>
+    {requirementTab === "Order plan" && <Panel title="Order plan" icon={Package} action={urgent.length && can("requisitions.create") ? `Request ${urgent.length} urgent` : undefined} onAction={() => toRequest(urgent)} primaryAction>
+      <div className="grid gap-2 px-3 pt-3">
+        <Hint>Latest order date = need-by − the material’s lead time − {plan.data?.buffer_days ?? 3} buffer day{plan.data?.buffer_days === 1 ? "" : "s"} (Settings). When a requirement is linked to an activity, its need-by follows the activity’s planned start, so a schedule change moves the order date. Stock and open purchase orders cover the earliest needs first.</Hint>
+        <div className="flex flex-wrap gap-2">{alertOrder.filter((status) => countOf(status) > 0).map((status) => <button key={status} type="button" title={alertHelp[status]} onClick={() => setStatusFilter(statusFilter === status ? "" : status)} className={`rounded ${statusFilter === status ? "ring-2 ring-blue-500" : ""}`}>
+          <Pill tone={alertTone[status]}>{status} · {countOf(status)}</Pill>
+        </button>)}</div>
+        <label className="flex h-9 max-w-sm items-center rounded border border-slate-200 px-3"><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search material or activity…" className="w-full text-sm text-slate-700 outline-none" /></label>
+      </div>
+      <RowsTable rows={shownLines as unknown as Row[]} empty={plan.loading ? "Loading…" : lines.length ? "Nothing matches." : "No material requirements yet. Add them under Requirements."} columns={[
+        { label: "Status", render: (row) => { const line = row as unknown as MaterialPlanLine; return <span title={alertHelp[line.status]}><Pill tone={alertTone[line.status]}>{line.status}</Pill></span>; } },
+        { label: "Material", render: (row) => `${text(row.material_code)} — ${text(row.material_name)}` },
+        { label: "For", render: (row) => row.activity_code ? <span>{text(row.activity_code)} {text(row.activity_title)}</span> : row.boq_item_no ? `BOQ ${text(row.boq_item_no)}` : "—" },
+        { label: "Required", right: true, render: (row) => `${num(row.qty)} ${text(row.unit_code, "")}` },
+        { label: "Short", right: true, render: (row) => Number(row.short_qty) > 0 ? <strong className="text-red-700">{num(row.short_qty)}</strong> : "—" },
+        { label: "Need by", render: (row) => <span>{day(row.need_by)}{Boolean(row.activity_code && row.need_by) && <small className="block text-[10px] text-slate-500">from activity start</small>}</span> },
+        { label: "Order by", render: (row) => { const line = row as unknown as MaterialPlanLine; return line.short_qty > 0 && line.order_by ? <span className={line.order_by <= (plan.data?.today ?? today()) ? "font-semibold text-red-700" : ""}>{day(line.order_by)}</span> : "—"; } },
+        { label: "Lead time", right: true, render: (row) => `${num(row.lead_time_days)} d` },
+        { label: "Delivery", render: (row) => row.arrives ? day(row.arrives) : "—" }
+      ]} actions={can("requisitions.create") ? (row) => { const line = row as unknown as MaterialPlanLine; return line.short_qty > 0 ? <button type="button" className={linkButtonClass} onClick={() => toRequest([line])}>Request</button> : null; } : undefined} />
     </Panel>}
     {requirementTab === "Requirements" && <Panel title="Material requirements" icon={Package} action={can("material_requirements.create") ? "Add requirement" : undefined} onAction={() => setAdding(true)} primaryAction>
       <div className="p-3"><label className="flex h-9 max-w-sm items-center rounded border border-slate-200 px-3"><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search requirements…" className="w-full text-sm text-slate-700 outline-none" /></label></div>
       <RowsTable rows={shownRequirements} empty="No material requirements match." columns={[
         { label: "Material", render: (row) => `${text(row.material_code)} — ${text(row.material_name)}` },
         { label: "Quantity", right: true, render: (row) => `${num(row.qty)} ${text(row.unit_code, "")}` },
-        { label: "Need by", render: (row) => day(row.need_by) },
+        { label: "Need by", render: (row) => row.activity_id ? <span className="text-slate-500">Activity start</span> : day(row.need_by) },
         { label: "BOQ item", render: (row) => text(row.boq_item_no) },
         { label: "Activity", render: (row) => text(row.activity_title) }
       ]} actions={can("material_requirements.delete") ? (row) => <button type="button" className="text-xs font-bold text-red-600" onClick={() => void remove(row)}>Remove</button> : undefined} />
     </Panel>}
-    {adding && <RequirementDialog form={form} setForm={setForm} boq={boq.data} refs={refs} busy={action.busy} error={action.error} onClose={() => setAdding(false)} onSubmit={add} />}
+    {adding && <RequirementDialog form={form} setForm={setForm} boq={boq.data} activities={activities.data} refs={refs} busy={action.busy} error={action.error} onClose={() => setAdding(false)} onSubmit={add} />}
     {requestLines && <RequisitionDialog projectId={projectId} refs={refs} initial={requestLines} onClose={() => setRequestLines(null)} onSaved={() => { setRequestLines(null); action.setNotice("Requisition created as draft. Submit it from the Requisitions tab."); onChanged(); }} />}
   </div>;
 }
 
-function RequirementDialog({ form, setForm, boq, refs, busy, error, onClose, onSubmit }: { form: { material_id: string; qty: string; need_by: string; boq_item_id: string }; setForm: (value: { material_id: string; qty: string; need_by: string; boq_item_id: string }) => void; boq: Row[]; refs: Refs; busy: boolean; error: string | null; onClose: () => void; onSubmit: (event: FormEvent) => void }) {
-  const set = (key: keyof typeof form) => (value: string) => setForm({ ...form, [key]: value });
+function RequirementDialog({ form, setForm, boq, activities, refs, busy, error, onClose, onSubmit }: { form: RequirementForm; setForm: (value: RequirementForm) => void; boq: Row[]; activities: ActivityRecord[]; refs: Refs; busy: boolean; error: string | null; onClose: () => void; onSubmit: (event: FormEvent) => void }) {
+  const set = (key: keyof RequirementForm) => (value: string) => setForm({ ...form, [key]: value });
+  const activity = activities.find((row) => row.id === form.activity_id);
   return <Dialog title="Add material requirement" onClose={onClose} onSubmit={onSubmit} busy={busy} error={error}>
     <div className="grid gap-3 sm:grid-cols-2">
       <label className={`${labelClass} sm:col-span-2`}>Material<Select required value={form.material_id} onChange={set("material_id")} options={refs.options("materials")} placeholder="Choose material…" /></label>
       <label className={labelClass}>Quantity<input type="number" min={0} step="any" required value={form.qty} onChange={(event) => set("qty")(event.target.value)} className={inputClass} /></label>
-      <label className={labelClass}>Need by<input type="date" value={form.need_by} onChange={(event) => set("need_by")(event.target.value)} className={inputClass} /></label>
+      <label className={labelClass}>Need by<input type="date" disabled={Boolean(form.activity_id)} value={activity ? activity.start_date : form.need_by} onChange={(event) => set("need_by")(event.target.value)} className={inputClass} /></label>
+      {activities.length > 0 && <label className={`${labelClass} sm:col-span-2`}>For activity (recommended)<Select value={form.activity_id} onChange={set("activity_id")} options={activities.filter((row) => row.status !== "Cancelled" && row.status !== "Completed").map((row) => ({ value: row.id, label: `${row.activity_code} ${row.title}${row.wbs_code ? ` (${row.wbs_code})` : ""}` }))} placeholder="Not linked — use the date above" />
+        <span className="font-normal text-slate-500">{activity ? `Need-by follows this activity’s planned start (${day(activity.start_date)}) and moves when the schedule changes.` : "Link an activity so the need-by date follows the schedule."}</span></label>}
       {boq.length > 0 && <label className={`${labelClass} sm:col-span-2`}>Bill of Quantities item (optional)<Select value={form.boq_item_id} onChange={set("boq_item_id")} options={boq.map((row) => ({ value: String(row.id), label: `${text(row.item_no)} — ${text(row.description)}` }))} placeholder="Not linked" /></label>}
     </div>
   </Dialog>;
 }
 
 type RequisitionLine = { material_id: string | null; qty: number; need_by: string | null };
-const needBy = (row: Row) => row.need_by ? String(row.need_by).slice(0, 10) : null;
 
 function RequisitionDialog({ projectId, refs, initial, onClose, onSaved }: { projectId: string; refs: Refs; initial: RequisitionLine[]; onClose: () => void; onSaved: () => void }) {
   const [lines, setLines] = useState<RequisitionLine[]>(initial.length ? initial : [{ material_id: null, qty: 0, need_by: null }]);

@@ -18,7 +18,7 @@ const schemas = {
   equipment: z.object({ asset_tag: z.string().trim().min(1).max(100), name: z.string().trim().min(1).max(200), class: z.string().trim().min(1).max(100), ownership: z.enum(["Own", "Rented", "Leased"]), supplier_id: z.uuid().nullable().optional(), active: activeSchema }),
   suppliers: z.object({ code: z.string().trim().regex(/^[A-Za-z0-9_-]+$/).max(100), name: z.string().trim().min(1).max(200), category: z.string().trim().min(1).max(100), contact_name: nullableText, phone: nullableText, email: z.string().trim().email().nullable().optional(), active: activeSchema }),
   subcontractors: z.object({ code: z.string().trim().regex(/^[A-Za-z0-9_-]+$/).max(100), name: z.string().trim().min(1).max(200), trade_id: z.uuid().nullable().optional(), active: activeSchema }),
-  materials: z.object({ code: z.string().trim().regex(/^[A-Za-z0-9_-]+$/).max(100), name: z.string().trim().min(1).max(200), unit_id: z.uuid().nullable().optional(), stocked: z.boolean().optional(), category: z.string().trim().min(1).max(100), active: activeSchema })
+  materials: z.object({ code: z.string().trim().regex(/^[A-Za-z0-9_-]+$/).max(100), name: z.string().trim().min(1).max(200), unit_id: z.uuid().nullable().optional(), stocked: z.boolean().optional(), lead_time_days: z.number().int().min(0).max(365).optional(), category: z.string().trim().min(1).max(100), active: activeSchema })
 } as const;
 
 type ResourceKey = keyof typeof schemas;

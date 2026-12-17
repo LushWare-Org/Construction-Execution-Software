@@ -1,8 +1,9 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowLeft, ArrowRight, ChartBar, Check, ChevronDown, ChevronRight, ClipboardList, Copy, FileText, GitBranch, History, Layers, Map, Network, Package, Paperclip, Plus, ShieldCheck, Wrench } from "lucide-react";
+import { Fragment, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { ArrowLeft, ArrowRight, Boxes, ChartBar, Check, ChevronDown, ChevronRight, ClipboardList, Clock, Copy, FileText, GitBranch, History, Layers, Lock, Map, Network, Package, Paperclip, Plus, ShieldCheck, Wrench } from "lucide-react";
 import { api, ApiError, type ActivityRecord, type TreeRecord, type WbsDetail, type WbsHistoryEvent, type WbsImpact, type WbsLink, type WbsProgress, LINK_TYPE_LABELS, PROGRESS_METHOD_LABELS } from "../../lib/api";
 import { Dialog, Empty, MetricCompact, ModuleFrame, Notice, Pagination, Panel, Pill, ProgressBar, Select, TableToolbar, TabBar, day, inputClass, labelClass, linkButtonClass, money, num, secondaryButtonClass, tdClass, text, thClass, useAction, useLoader, usePage } from "./modules/components";
 import { useRefs } from "./modules/refs";
+import { ActivitySequence, ApplySequenceDialog, BlockerList, ReadinessToggle, StepCell, materialAlertHelp, materialAlertTone, needsOrdering, useExpanded } from "./modules/readiness";
 import { ActivityDialog } from "./PlanningSchedule";
 import { suggestWbs } from "../../lib/wbs-match";
 import type { Can, ModuleName, ModulePageProps } from "./modules/types";
@@ -23,7 +24,6 @@ const typeLabel = (mode: Mode, type: string) => (mode === "WBS" ? wbsTypes : loc
 const childType: Record<string, string> = { phase: "package", package: "subpackage", subpackage: "subpackage", area: "package", site: "building", building: "level", level: "zone", zone: "zone" };
 const isPackage = (type: string) => type === "package" || type === "subpackage";
 const activityDone = (status: string) => status === "Complete" || status === "Completed";
-const readinessTone = (value: string) => value === "Ready to start" ? "green" : value === "Done" ? "green" : value.startsWith("Waiting") ? "amber" : "blue";
 
 const statusTone = (status: string) => status === "Completed" ? "green" : status === "In progress" ? "blue" : status === "On hold" ? "amber" : status === "Cancelled" ? "red" : undefined;
 const statusTitle = (row: TreeRecord) => `${statusHelp[row.status ?? ""] ?? ""}${row.status === "On hold" || row.status === "Cancelled" ? " (set manually)" : (row.activities_total ?? 0) > 0 ? " (automatic, from activities)" : ""}`;
@@ -124,11 +124,20 @@ function Tree({ mode, projectId, can, onNavigate, onAddActivity, onOpen }: { mod
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("");
   const [fixing, setFixing] = useState(false);
-  const loose = useLoader(() => mode === "WBS"
-    ? api.listActivities(projectId).then((items) => items.filter((item) => !item.wbs_node_id && item.status !== "Cancelled"))
-    : Promise.resolve([] as ActivityRecord[]), [projectId, mode], [] as ActivityRecord[]);
+  const activities = useLoader(() => mode === "WBS" ? api.listActivities(projectId) : Promise.resolve([] as ActivityRecord[]), [projectId, mode], [] as ActivityRecord[]);
+  const loose = { ...activities, data: activities.data.filter((item) => !item.wbs_node_id && item.status !== "Cancelled") };
+  const [showing, setShowing] = useState<Set<string>>(new Set());
   const permission = mode === "WBS" ? "wbs_nodes" : "locations";
   const all = ordered(list.data);
+  const direct = new globalThis.Map<string, ActivityRecord[]>();
+  for (const item of activities.data) if (item.wbs_node_id) direct.set(item.wbs_node_id, [...(direct.get(item.wbs_node_id) ?? []), item]);
+  for (const group of direct.values()) group.sort((left, right) => left.sequence_rank - right.sequence_rank);
+  const pathOf = new globalThis.Map(list.data.map((node) => [node.id, node.path]));
+  const readinessUnder = (row: Row) => {
+    const inside = activities.data.filter((item) => { const path = item.wbs_node_id ? pathOf.get(item.wbs_node_id) : undefined; return path === row.path || Boolean(path?.startsWith(`${row.path}.`)); });
+    return { ready: inside.filter((item) => item.readiness === "Ready to start").length, waiting: inside.filter((item) => item.readiness.startsWith("Waiting")).length };
+  };
+  const toggleActivities = (id: string) => setShowing((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   const filtering = Boolean(search || typeFilter);
   const rows = filtering
     ? all.filter((row) => (!typeFilter || row.type === typeFilter || (typeFilter === "package" && row.type === "subpackage")) && `${row.code} ${row.name} ${row.type} ${row.status ?? ""} ${row.description ?? ""}`.toLowerCase().includes(search.toLowerCase()))
@@ -189,10 +198,14 @@ function Tree({ mode, projectId, can, onNavigate, onAddActivity, onOpen }: { mod
           <button type="button" className={linkButtonClass} onClick={() => setCollapsed(new Set())}>Expand all</button>
           <button type="button" className={linkButtonClass} onClick={() => setCollapsed(new Set(all.filter((row) => row.hasChildren).map((row) => row.id)))}>Collapse all</button>
         </div>}
+        {mode === "WBS" && direct.size > 0 && <div className="flex gap-3">
+          <button type="button" className={linkButtonClass} onClick={() => setShowing(new Set(direct.keys()))}>Show all activities</button>
+          {showing.size > 0 && <button type="button" className={linkButtonClass} onClick={() => setShowing(new Set())}>Hide activities</button>}
+        </div>}
       </div>
       {rows.length === 0 ? <Empty>{list.loading ? "Loading…" : filtering ? "No items match." : mode === "WBS" ? "No WBS items yet. Start with a phase such as Substructure." : "No locations yet. Start with a block or building."}</Empty> : <div className="overflow-x-auto"><table className="w-full min-w-[960px] text-left">
         <thead><tr>{["Code / name", "Type", ...(mode === "WBS" ? ["Locations", "Planned", "Activities", "Progress", "Status"] : []), ""].map((heading, index) => <th key={index} className={thClass}>{heading}</th>)}</tr></thead>
-        <tbody>{pageRows.map((row) => <tr key={row.id} onClick={mode === "WBS" ? () => onOpen(row.id) : undefined} title={mode === "WBS" ? "Open" : undefined} className={`border-t border-slate-100 hover:bg-slate-50 ${mode === "WBS" ? "cursor-pointer hover:bg-blue-50/60" : ""} ${row.status === "Cancelled" ? "opacity-60" : ""}`}>
+        <tbody>{pageRows.map((row) => <Fragment key={row.id}><tr onClick={mode === "WBS" ? () => onOpen(row.id) : undefined} title={mode === "WBS" ? "Open" : undefined} className={`border-t border-slate-100 hover:bg-slate-50 ${mode === "WBS" ? "cursor-pointer hover:bg-blue-50/60" : ""} ${row.status === "Cancelled" ? "opacity-60" : ""}`}>
           <td className={tdClass}><div style={{ paddingLeft: filtering ? 0 : row.depth * 20 }} className="flex items-center gap-2">
             {!filtering && (row.hasChildren
               ? <button type="button" aria-label={collapsed.has(row.id) ? "Expand" : "Collapse"} onClick={(event) => { event.stopPropagation(); toggle(row.id); }} className="text-slate-500 hover:text-slate-800">{collapsed.has(row.id) ? <ChevronRight size={14} /> : <ChevronDown size={14} />}</button>
@@ -205,7 +218,15 @@ function Tree({ mode, projectId, can, onNavigate, onAddActivity, onOpen }: { mod
             <td className={tdClass}>{(row.location_ids ?? []).length === 0 ? "—" : (row.location_ids ?? []).length === 1 ? refs.label("locations", row.location_ids![0]) : `${refs.label("locations", row.location_ids![0])} +${row.location_ids!.length - 1}`}</td>
             <td className={tdClass}>{row.planned_start || row.planned_finish ? `${day(row.planned_start)} → ${day(row.planned_finish)}` : "—"}</td>
             <td className={tdClass}>{(row.activities_total ?? 0) > 0
-              ? <span className="text-slate-700" title={`${num(row.activities_open ?? 0)} open · ${num(row.activities_completed ?? 0)} completed`}>{num(row.activities_total)} {row.activities_total === 1 ? "activity" : "activities"}{row.hasChildren && (row.activities ?? 0) > 0 && <small className="block text-[10px] text-amber-700">{row.activities} directly under {row.type === "phase" ? "the phase" : "this item"}</small>}</span>
+              ? <span className="text-slate-700" title={`${num(row.activities_open ?? 0)} open · ${num(row.activities_completed ?? 0)} completed`}>
+                  {direct.has(row.id)
+                    ? <button type="button" aria-expanded={showing.has(row.id)} className="inline-flex items-center gap-1 font-semibold text-blue-700 hover:underline" onClick={(event) => { event.stopPropagation(); toggleActivities(row.id); }}>
+                        {showing.has(row.id) ? <ChevronDown size={13} /> : <ChevronRight size={13} />}{num(row.activities_total)} {row.activities_total === 1 ? "activity" : "activities"}
+                      </button>
+                    : <>{num(row.activities_total)} {row.activities_total === 1 ? "activity" : "activities"}</>}
+                  {(() => { const counts = readinessUnder(row); return counts.ready + counts.waiting > 0 && <small className="block text-[10px]">{counts.ready > 0 && <span className="text-emerald-700">{counts.ready} ready</span>}{counts.ready > 0 && counts.waiting > 0 && " · "}{counts.waiting > 0 && <span className="text-amber-700">{counts.waiting} waiting</span>}</small>; })()}
+                  {row.hasChildren && (row.activities ?? 0) > 0 && <small className="block text-[10px] text-amber-700">{row.activities} directly under {row.type === "phase" ? "the phase" : "this item"}</small>}
+                </span>
               : can("schedule_activities.create") && row.status !== "Cancelled" ? <button type="button" className="inline-flex items-center gap-1 text-xs font-bold text-slate-500 hover:text-blue-700" onClick={(event) => { event.stopPropagation(); onAddActivity(row.id); }}><Plus size={12} />Add</button> : <span className="text-xs text-slate-400">0</span>}</td>
             <td className={tdClass}>{row.progress_percent === null || row.progress_percent === undefined ? <Progress value={null} /> : <button type="button" title="See how this is calculated" className="w-full text-left" onClick={(event) => { event.stopPropagation(); onOpen(row.id, "progress"); }}><Progress value={row.progress_percent} /></button>}</td>
             <td className={tdClass}>{row.status ? <span title={statusTitle(row)}><Pill tone={statusTone(row.status)}>{row.status}</Pill></span> : "—"}</td>
@@ -216,7 +237,11 @@ function Tree({ mode, projectId, can, onNavigate, onAddActivity, onOpen }: { mod
             {mode === "WBS" && can("wbs_nodes.create") && <button type="button" className="inline-flex items-center gap-1 text-xs font-bold text-slate-600" onClick={() => void duplicate(row)}><Copy size={12} />Duplicate</button>}
             {can(`${permission}.delete`) && <button type="button" className="text-xs font-bold text-red-600" onClick={() => void startRemove(row)}>Delete</button>}
           </div></td>
-        </tr>)}</tbody>
+        </tr>
+        {mode === "WBS" && showing.has(row.id) && direct.has(row.id) && <tr className="bg-slate-50/60">
+          <td colSpan={8} className="px-3 pb-3 pt-1"><div style={{ paddingLeft: filtering ? 0 : row.depth * 20 + 22 }}><ActivitySequence activities={direct.get(row.id)!} /></div></td>
+        </tr>}
+        </Fragment>)}</tbody>
       </table></div>}
       <Pagination {...paging} />
       {editing && <NodeDialog mode={mode} projectId={projectId} node={editing} parents={all} locations={refs.options("locations")} members={refs.options("members")} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); action.setNotice("Saved."); void list.reload(); }} />}
@@ -365,6 +390,8 @@ function WbsDetailView({ projectId, id, section, can, onNavigate, onAddActivity,
   const refs = useRefs(projectId, ["locations", "members"]);
   const action = useAction();
   const [editing, setEditing] = useState(section === "edit");
+  const [applying, setApplying] = useState(false);
+  const expanded = useExpanded();
   const node = detail.data;
   const tree = ordered(all.data);
   const parent = node?.parent_id ? all.data.find((row) => row.id === node.parent_id) : undefined;
@@ -399,6 +426,8 @@ function WbsDetailView({ projectId, id, section, can, onNavigate, onAddActivity,
   if (editing) return <NodeDialog inline mode="WBS" projectId={projectId} node={node} parents={tree} locations={refs.options("locations")} members={refs.options("members")} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); action.setNotice("Saved."); void detail.reload(); void all.reload(); void history.reload(); }} />;
 
   const related = node.related;
+  const activityById = new globalThis.Map(related.activities.map((activity) => [activity.id, activity]));
+  const toOrder = related.materials.filter(needsOrdering).length;
   const workOrders = related.work_orders.reduce((sum, row) => sum + row.count, 0);
   const boqTotal = related.boq_items.reduce((sum, row) => sum + Number(row.amount ?? 0), 0);
   const jump = (target: string) => document.getElementById(`wbs-${target}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -421,11 +450,13 @@ function WbsDetailView({ projectId, id, section, can, onNavigate, onAddActivity,
       <div className="mt-3"><Notice error={action.error ?? detail.error} notice={action.notice} onClose={action.clear} /></div>
     </section>
 
-    <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+    <section className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
       <MetricCompact label="Activities" value={num(related.activities.length)} icon={ClipboardList} onClick={() => jump("activities")} />
+      <MetricCompact label="Materials to order" value={num(toOrder)} icon={Boxes} tone={toOrder ? "red" : undefined} onClick={() => jump("materials")} />
+      <MetricCompact label="Open hold points" value={num(related.hold_points.length)} icon={ShieldCheck} tone={related.hold_points.length ? "amber" : undefined} onClick={() => jump("holds")} />
+      <MetricCompact label="Work orders" value={num(workOrders)} icon={Wrench} onClick={() => jump("work-orders")} />
       <MetricCompact label="BOQ items" value={num(related.boq_items.length)} icon={FileText} onClick={() => jump("boq")} />
       <MetricCompact label="Documents" value={num(related.documents.length)} icon={Paperclip} onClick={() => jump("documents")} />
-      <MetricCompact label="Work orders" value={num(workOrders)} icon={Wrench} onClick={() => jump("boq")} />
     </section>
 
     <section className="grid gap-3 lg:grid-cols-2">
@@ -457,16 +488,65 @@ function WbsDetailView({ projectId, id, section, can, onNavigate, onAddActivity,
     </Panel>}
 
     <div id="wbs-activities"><Panel title={`Activity register (${related.activities.length})`} icon={ClipboardList} action={can("schedule_activities.create") && node.status !== "Cancelled" ? "Add activity" : undefined} onAction={() => onAddActivity(id)}>
-      {related.activities.length === 0 ? <Empty>No activities yet. Activities don't have to be created during WBS setup — add them when planning this package.</Empty> : <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left"><thead><tr>{["Activity", "WBS", "Planned", "Progress", "Status", "Readiness"].map((heading) => <th key={heading} className={thClass}>{heading}</th>)}</tr></thead>
-        <tbody>{related.activities.map((activity) => <tr key={activity.id} className="border-t border-slate-100">
+      {can("schedule_activities.create") && node.status !== "Cancelled" && node.type !== "phase" && <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-3 py-2 text-xs text-slate-500">
+        <span>Use a standard work sequence to add the usual steps and link them in order.</span>
+        <button type="button" onClick={() => setApplying(true)} className="inline-flex items-center gap-1 font-bold text-blue-700 hover:underline"><GitBranch size={13} />Apply sequence…</button>
+      </div>}
+      {applying && <ApplySequenceDialog projectId={projectId} packageId={id} defaultStart={node.planned_start ? String(node.planned_start).slice(0, 10) : null} onClose={() => setApplying(false)}
+        onApplied={(plan) => { setApplying(false); action.setNotice(`"${plan.template}" applied: ${plan.create} activit${plan.create === 1 ? "y" : "ies"} added, ${plan.new_links} link${plan.new_links === 1 ? "" : "s"}, ${plan.holds_added ?? 0} hold point${plan.holds_added === 1 ? "" : "s"}.`); void detail.reload(); void history.reload(); }} />}
+      {related.activities.length === 0 ? <Empty>No activities yet. Activities don't have to be created during WBS setup — add them when planning this package.</Empty> :<div className="overflow-x-auto"><table className="w-full min-w-[820px] text-left"><thead><tr>{["Step", "Activity", "WBS", "Planned", "Progress", "Status", "Readiness"].map((heading) => <th key={heading} className={thClass}>{heading}</th>)}</tr></thead>
+        <tbody>{related.activities.map((activity) => <Fragment key={activity.id}><tr className="border-t border-slate-100">
+          <td className={tdClass}><StepCell row={activity} /></td>
           <td className={tdClass}><strong className="text-blue-700">{activity.activity_code}</strong> {activity.title}</td>
           <td className={tdClass}>{activity.wbs_code}</td>
           <td className={tdClass}>{day(activity.start_date)} → {day(activity.finish_date)}</td>
           <td className={tdClass}><ProgressBar value={Number(activity.percent ?? 0) / 100} /></td>
           <td className={tdClass}><Pill>{activity.status}</Pill></td>
-          <td className={tdClass}><span title={activity.waiting_on.length ? `Waiting on: ${activity.waiting_on.join(", ")}` : undefined}><Pill tone={readinessTone(activity.readiness)}>{activity.readiness}</Pill></span></td>
+          <td className={tdClass}><ReadinessToggle row={activity} open={expanded.isOpen(activity.id)} onToggle={() => expanded.toggle(activity.id)} /></td>
+        </tr>
+        {expanded.isOpen(activity.id) && <tr><td colSpan={7} className="px-3 pb-3"><BlockerList row={activity} /></td></tr>}
+        </Fragment>)}</tbody></table></div>}
+    </Panel></div>
+
+    <div id="wbs-materials"><Panel title={`Materials (${related.materials.length})`} icon={Boxes}>
+      {related.materials.length === 0 ? <Empty>No material requirements for this package's activities or BOQ items. Add them in Materials & Procurement → Requirements.</Empty> : <div className="overflow-x-auto"><table className="w-full min-w-[860px] text-left">
+        <thead><tr>{["Status", "Material", "For", "Required", "Short", "Need by", "Order by", "Delivery"].map((heading) => <th key={heading} className={thClass}>{heading}</th>)}</tr></thead>
+        <tbody>{related.materials.map((line) => <tr key={line.id} className="border-t border-slate-100">
+          <td className={tdClass}><span title={materialAlertHelp[line.status]}><Pill tone={materialAlertTone[line.status]}>{line.status}</Pill></span></td>
+          <td className={tdClass}>{line.material_code} — {line.material_name}</td>
+          <td className={tdClass}>{line.activity_code ? `${line.activity_code} ${line.activity_title ?? ""}` : line.boq_item_no ? `BOQ ${line.boq_item_no}` : "—"}</td>
+          <td className={tdClass}>{num(line.qty)} {line.unit_code ?? ""}</td>
+          <td className={tdClass}>{line.short_qty > 0 ? <strong className="text-red-700">{num(line.short_qty)}</strong> : "—"}</td>
+          <td className={tdClass}>{day(line.need_by)}</td>
+          <td className={tdClass}>{line.short_qty > 0 && line.order_by ? <span className={needsOrdering(line) ? "font-semibold text-red-700" : ""}>{day(line.order_by)}</span> : "—"}</td>
+          <td className={tdClass}>{line.arrives ? day(line.arrives) : "—"}</td>
         </tr>)}</tbody></table></div>}
     </Panel></div>
+
+    <section className="grid gap-3 lg:grid-cols-2">
+      <div id="wbs-work-orders"><Panel title={`Work orders (${workOrders})`} icon={Wrench}>
+        {related.work_order_list.length === 0 ? <Empty>No work orders linked.</Empty> : <ul className="grid divide-y divide-slate-100">{related.work_order_list.map((order) => {
+          const activity = order.activity_id ? activityById.get(order.activity_id) : undefined;
+          const blockedBy = order.status === "completed" || order.status === "in_progress" ? [] : [...order.open_constraints, ...(activity?.blockers.map((blocker) => blocker.text) ?? [])];
+          return <li key={order.id} className="grid gap-1 px-4 py-2.5">
+            <div className="flex items-start justify-between gap-3">
+              <span className="text-sm"><strong className="text-blue-700">{order.code}</strong> {order.title}{order.planned_start && <small className="block text-[11px] text-slate-500">Planned start {day(order.planned_start)}</small>}</span>
+              <Pill>{order.status.replace("_", " ")}</Pill>
+            </div>
+            {blockedBy.length > 0 && <ul className="grid gap-0.5 rounded border border-amber-200 bg-amber-50/60 px-2 py-1.5">{blockedBy.map((reason) => <li key={reason} className="flex items-start gap-1.5 text-[11px] text-amber-900"><Lock size={11} className="mt-0.5 shrink-0" />{reason}</li>)}</ul>}
+          </li>;
+        })}</ul>}
+      </Panel></div>
+      <div id="wbs-holds"><Panel title={`Hold points & approvals (${related.hold_points.length} open)`} icon={ShieldCheck}>
+        {related.hold_points.length === 0 ? <Empty>No open hold points. Add them on an activity (Planning & Schedule → Edit activity) or as a work order constraint.</Empty> : <ul className="grid divide-y divide-slate-100">{related.hold_points.map((hold) => {
+          const overdue = Boolean(hold.due_date && String(hold.due_date).slice(0, 10) < new Date().toISOString().slice(0, 10));
+          return <li key={hold.id} className="grid gap-0.5 px-4 py-2.5 text-sm">
+            <div className="flex items-start justify-between gap-3"><span><strong>{hold.type}:</strong> {hold.description}</span><Pill tone={overdue ? "red" : "amber"}>{overdue ? "Overdue" : "Open"}</Pill></div>
+            <small className="text-[11px] text-slate-500">{[hold.activity_label, hold.work_order_code ? `work order ${hold.work_order_code}` : null, `blocks ${hold.required_for === "finish" ? "finish" : "start"}`, hold.due_date ? `due ${day(hold.due_date)}` : null, hold.source_title ? `clears when "${hold.source_title}" passes or is answered` : null].filter(Boolean).join(" · ")}</small>
+          </li>;
+        })}</ul>}
+      </Panel></div>
+    </section>
 
     <section id="wbs-boq" className="grid gap-3 lg:grid-cols-2">
       <Panel title={`BOQ items (${related.boq_items.length})`} icon={FileText}>
@@ -478,18 +558,15 @@ function WbsDetailView({ projectId, id, section, can, onNavigate, onAddActivity,
             <td className={tdClass}>{money(item.amount)}</td>
           </tr>)}<tr className="border-t border-slate-200 font-bold"><td className={tdClass} colSpan={3}>Total</td><td className={tdClass}>{money(boqTotal)}</td></tr></tbody></table></div>}
       </Panel>
-      <Panel title={`Work orders (${workOrders})`} icon={Wrench}>
-        {workOrders === 0 ? <Empty>No work orders linked.</Empty> : <ul className="grid gap-2 p-4">{related.work_orders.map((row) => <li key={row.status} className="flex items-center justify-between text-sm"><Pill>{row.status.replace("_", " ")}</Pill><strong>{num(row.count)}</strong></li>)}</ul>}
-      </Panel>
-    </section>
-
-    <section className="grid gap-3 lg:grid-cols-2">
       <div id="wbs-documents"><Panel title="Documents and drawings" icon={Paperclip}>
         <div className="grid gap-2 p-4">
           {can("attachments.create") && <label className={`${secondaryButtonClass} w-max cursor-pointer`}><Paperclip size={14} />Attach file<input type="file" accept="image/*,application/pdf,.dwg,.dxf,.doc,.docx,.xls,.xlsx" disabled={action.busy} className="hidden" onChange={(event) => { const file = event.target.files?.[0]; if (file) void upload(file); event.currentTarget.value = ""; }} /></label>}
           {related.documents.length === 0 ? <p className="text-xs text-slate-500">No drawings or specifications attached.</p> : <ul className="grid gap-1">{related.documents.map((doc) => <li key={doc.id} className="flex items-center justify-between gap-2 text-sm"><a href={doc.secure_url} target="_blank" rel="noreferrer" className="truncate text-blue-700 hover:underline">{doc.filename ?? "Document"}</a><small className="text-xs text-slate-500">{day(doc.created_at)}</small></li>)}</ul>}
         </div>
       </Panel></div>
+    </section>
+
+    <section>
       <Panel title="History" icon={History}>
         {history.data.length === 0 ? <Empty>{history.loading ? "Loading…" : "No changes recorded yet."}</Empty> : <ul className="grid max-h-80 gap-3 overflow-y-auto p-4">{history.data.map((event) => <li key={event.id} className="text-sm">
           <div className="flex flex-wrap items-center gap-2"><Pill tone={event.event_type === "cancelled" || event.event_type === "deleted" ? "red" : event.event_type === "code_changed" ? "amber" : "blue"}>{event.event_type.replace("_", " ")}</Pill><span className="text-xs text-slate-500">{event.actor} · {new Date(event.created_at).toLocaleString()}</span></div>
@@ -501,35 +578,37 @@ function WbsDetailView({ projectId, id, section, can, onNavigate, onAddActivity,
   </>;
 }
 
-const linkSatisfied = (link: WbsLink) => link.link_type === "SS" || link.link_type === "SF"
-  ? link.predecessor_started || activityDone(link.predecessor_status) || link.predecessor_status === "In progress" || link.predecessor_status === "Cancelled"
-  : activityDone(link.predecessor_status) || link.predecessor_status === "Cancelled";
+const readinessSummary = [
+  { state: "Ready to start", label: "ready", tone: "green" }, { state: "In execution", label: "in execution", tone: "blue" },
+  { state: "Waiting for predecessor", label: "waiting for earlier work", tone: "amber" }, { state: "Waiting for material", label: "waiting for material", tone: "amber" },
+  { state: "Waiting for approval", label: "waiting for approval", tone: "amber" }
+];
 
 function ReadinessPanel({ node }: { node: WbsDetail }) {
   const related = node.related;
-  const checks = [
-    ...related.predecessors.map((link) => ({ key: link.id, label: `${link.predecessor_wbs ? `${link.predecessor_wbs} ` : ""}${link.predecessor_title}`, detail: `${LINK_TYPE_LABELS[link.link_type ?? "FS"].toLowerCase()} · before ${link.successor_title}`, ok: linkSatisfied(link) })),
-    ...related.hold_points.map((hold) => ({ key: hold.id, label: `${hold.type}: ${hold.description}`, detail: `${hold.activity_label ? `${hold.activity_label} · ` : ""}blocks ${hold.required_for === "finish" ? "finish" : "start"}${hold.due_date ? ` · due ${day(hold.due_date)}` : ""}`, ok: false }))
-  ];
-  const pending = checks.filter((check) => !check.ok).length;
+  const countOf = (state: string) => related.activities.filter((activity) => activity.readiness === state).length;
+  const waiting = related.activities.filter((activity) => activity.readiness.startsWith("Waiting")).length;
   const status = node.status ?? "Not started";
-  const readiness = status === "Completed" ? "Done" : status === "Cancelled" ? "Cancelled" : status === "On hold" ? "On hold" : pending ? `Waiting (${pending} pending)` : "Ready";
+  const readiness = status === "Completed" ? "Done" : status === "Cancelled" ? "Cancelled" : status === "On hold" ? "On hold"
+    : related.activities.length === 0 ? "No activities yet" : waiting ? `${waiting} activit${waiting === 1 ? "y" : "ies"} waiting` : "Ready";
   return <Panel title="Construction readiness" icon={GitBranch}>
     <div className="grid gap-4 p-4 text-sm">
       <dl className="grid grid-cols-2 gap-3">
         <div><dt className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Execution status</dt><dd className="mt-1"><Pill tone={statusTone(status)}>{status}</Pill></dd></div>
-        <div><dt className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Construction readiness</dt><dd className="mt-1"><Pill tone={readiness === "Ready" || readiness === "Done" ? "green" : readiness === "Cancelled" ? undefined : "amber"}>{readiness}</Pill></dd></div>
+        <div><dt className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Construction readiness</dt><dd className="mt-1"><Pill tone={readiness === "Ready" || readiness === "Done" ? "green" : readiness === "Cancelled" || readiness === "No activities yet" ? undefined : "amber"}>{readiness}</Pill></dd></div>
       </dl>
+      {related.activities.length > 0 && <div className="flex flex-wrap gap-1.5">{readinessSummary.filter((item) => countOf(item.state) > 0).map((item) => <Pill key={item.state} tone={item.tone}>{countOf(item.state)} {item.label}</Pill>)}</div>}
       <div>
-        <h4 className="mb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Dependency checks</h4>
-        {checks.length === 0 ? <p className="text-xs text-slate-500">Nothing outside this package has to happen first, and no hold points are open.</p> : <ul className="grid gap-1.5">{checks.map((check) => <li key={check.key} className="flex items-start justify-between gap-3">
-          <span className="flex items-start gap-2">{check.ok ? <Check size={14} className="mt-0.5 shrink-0 text-emerald-600" /> : <ShieldCheck size={14} className="mt-0.5 shrink-0 text-amber-600" />}<span>{check.label}<small className="block text-[11px] text-slate-500">{check.detail}</small></span></span>
-          <Pill tone={check.ok ? "green" : "amber"}>{check.ok ? "Done" : "Pending"}</Pill>
+        <h4 className="mb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Work outside this package that must happen first</h4>
+        {related.predecessors.length === 0 ? <p className="text-xs text-slate-500">Nothing outside this package has to happen first.</p> : <ul className="grid gap-1.5">{related.predecessors.map((link) => <li key={link.id} className="flex items-start justify-between gap-3">
+          <span className="flex items-start gap-2">{link.waiting ? <Clock size={14} className="mt-0.5 shrink-0 text-amber-600" /> : <Check size={14} className="mt-0.5 shrink-0 text-emerald-600" />}
+            <span>{link.predecessor_wbs ? `${link.predecessor_wbs} ` : ""}{link.predecessor_title}<small className="block text-[11px] text-slate-500">{LINK_TYPE_LABELS[link.link_type ?? "FS"].toLowerCase()} · before {link.successor_title}{link.waiting ? ` — ${link.waiting}` : ""}</small></span></span>
+          <Pill tone={link.waiting ? "amber" : "green"}>{link.waiting ? "Pending" : "Done"}</Pill>
         </li>)}</ul>}
       </div>
       <DependencyList title="Next activities (waiting on this package)" links={related.successors} side="successor" />
       {related.internal_links > 0 && <p className="text-xs text-slate-500">{related.internal_links} link{related.internal_links === 1 ? "" : "s"} between activities inside this package.</p>}
-      <p className="text-xs text-slate-500">Links and hold points are managed on each activity in Planning & Schedule.</p>
+      <p className="text-xs text-slate-500">Links and hold points are managed on each activity in Planning & Schedule; open hold points are listed below.</p>
     </div>
   </Panel>;
 }

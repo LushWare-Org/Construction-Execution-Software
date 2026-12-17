@@ -1,10 +1,11 @@
 import { useState, type FormEvent } from "react";
 import { Activity, AlertTriangle, CheckCircle2, ClipboardList, ShieldAlert } from "lucide-react";
-import { api, entityApi, type EntityRecord, type Row } from "../../lib/api";
+import { api, entityApi, type ActivityRecord, type EntityRecord, type Row } from "../../lib/api";
+import { BlockerList, ReadinessToggle, useExpanded } from "./modules/readiness";
 import {
   Dialog, Empty, Hint, MetricCompact, ModuleFrame, Notice, Pagination, Panel, Pill, SearchToolbar, Select, TableToolbar, TabBar, WorkOrderTable, day, inputClass, labelClass,
   linkButtonClass, tdClass, text, thClass, useAction, useLoader, usePage } from "./modules/components";
-import type { Can, ModulePageProps } from "./modules/types";
+import type { Can, ModulePageProps, WorkOrder } from "./modules/types";
 
 const views = ["Register", "Constraints"];
 const constraintTypes = ["Hold point / inspection", "RFI / drawings", "Materials", "Plant", "Labour", "Permit / access", "Weather", "Other"];
@@ -13,6 +14,19 @@ export function WorkOrders({ projectLabel, selectedProjectId, orders, search, on
   const count = (status: string) => orders.filter((order) => order.status === status).length;
   const [view, setView] = useState(views[0]);
   const openConstraints = useLoader(() => selectedProjectId ? api.listConstraints(selectedProjectId) : Promise.resolve([] as Row[]), [selectedProjectId], [] as Row[]);
+  const activities = useLoader(() => selectedProjectId && can("schedule_activities.view") ? api.listActivities(selectedProjectId) : Promise.resolve([] as ActivityRecord[]), [selectedProjectId], [] as ActivityRecord[]);
+  const activityById = new Map(activities.data.map((activity) => [activity.id, activity]));
+  const expanded = useExpanded();
+  const readinessChip = (order: WorkOrder) => {
+    const activity = order.raw?.activity_id ? activityById.get(order.raw.activity_id) : undefined;
+    if (!activity || !activity.readiness.startsWith("Waiting") || order.status === "Complete" || order.status === "In progress") return null;
+    const key = `${order.code}:${activity.id}`;
+    return <div className="mt-1 grid gap-1">
+      <span className="text-[10px] text-slate-500">Activity {activity.activity_code}:</span>
+      <ReadinessToggle row={activity} open={expanded.isOpen(key)} onToggle={() => expanded.toggle(key)} />
+      {expanded.isOpen(key) && <BlockerList row={activity} />}
+    </div>;
+  };
   return <ModuleFrame title="Work Orders" description="Work issued to crews and its progress." projectLabel={projectLabel} action={can("work_orders.create") ? "New work order" : undefined} onAction={onCreateOrder}>
     <div className="grid gap-2 sm:grid-cols-4">
       <MetricCompact label="Ready to start" value={`${count("Ready")}`} icon={CheckCircle2} />
@@ -26,7 +40,7 @@ export function WorkOrders({ projectLabel, selectedProjectId, orders, search, on
         <SearchToolbar value={search} onChange={onSearch} placeholder="Search code, activity, location or crew" />
         <select value={statusFilter} onChange={(event) => onStatusFilter(event.target.value)} className="h-9 rounded border border-slate-200 bg-white px-2 text-xs text-slate-600"><option>All statuses</option><option>Ready</option><option>In progress</option><option>Blocked</option><option>Complete</option></select>
       </div>
-      <WorkOrderTable orders={orders} can={can} onCommand={onCommand} onEdit={onEditOrder} />
+      <WorkOrderTable orders={orders} can={can} onCommand={onCommand} onEdit={onEditOrder} extra={readinessChip} />
     </Panel>}
     {view === "Constraints" && selectedProjectId && <Constraints projectId={selectedProjectId} list={openConstraints} orders={orders.filter((order) => order.id).map((order) => ({ value: order.id as string, label: `${order.code} — ${order.activity}` }))} can={can} onChanged={() => { void openConstraints.reload(); onRefresh(); }} />}
   </ModuleFrame>;

@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { KeyRound, Mail, Pencil, Settings as SettingsIcon, ShieldCheck, UserRound } from "lucide-react";
-import { api, type CompanyRole, type CompanySettings, type CompanyUser, type ProgressMethod, type ProjectMembership, type ProjectSettings, PROGRESS_METHOD_LABELS } from "../../lib/api";
+import { ArrowDown, ArrowUp, KeyRound, Mail, Pencil, Plus, Settings as SettingsIcon, ShieldCheck, Trash2, UserRound } from "lucide-react";
+import { api, type CompanyRole, type CompanySettings, type CompanyUser, type ProgressMethod, type ProjectMembership, type ProjectSettings, type SequenceStep, type SequenceTemplate, type SequenceTemplateInput, PROGRESS_METHOD_LABELS } from "../../lib/api";
 import { changePassword } from "../../lib/auth";
 import { cache } from "../../lib/cache";
 import { Dialog, ModuleFrame, Select, Pagination, Panel, TableToolbar, TabBar, primaryButtonClass, takeRemembered, usePage } from "./modules/components";
 import type { ModulePageProps } from "./modules/types";
 
-const tabs = ["Profile", "Company", "Users", "Project team", "Roles & permissions", "Project configuration"];
+const tabs = ["Profile", "Company", "Users", "Project team", "Roles & permissions", "Project configuration", "Work sequences"];
 type JobRole = { id: string; key: string; name: string };
 const jobDuties: Record<string, { does: string; approves: string }> = {
   company_admin: { does: "Sets up company lists (materials, workers, plant, suppliers), users and rates.", approves: "Everything, on every project." },
@@ -149,6 +149,7 @@ export function Settings({ projectLabel, projects, selectedProjectId, settingsTa
       {tab === "Roles & permissions" && <RolesTab roles={jobRoles} memberships={memberships} showCounts={canManage} />}
       {tab === "Project configuration" && needsProject(settings && <ConfigurationTab key={settings.project_id} settings={settings} readOnly={!canManage}
         onSave={(input) => run(async () => { setSettings(await api.saveProjectSettings(selectedProjectId, input)); }, "Project settings saved")} />)}
+      {tab === "Work sequences" && <SequencesTab readOnly={!canManageCompany} run={run} />}
     </Panel>
   </ModuleFrame>;
 }
@@ -520,12 +521,111 @@ function RolesTab({ roles, memberships, showCounts }: { roles: JobRole[]; member
   </>;
 }
 
+const blankStep = (): SequenceStep => ({ title: "", duration_days: 1, link_type: "FS", lag_days: 0, hold: "" });
+
+function SequencesTab({ readOnly, run }: { readOnly: boolean; run: (action: () => Promise<void>, success: string) => Promise<boolean> }) {
+  const [templates, setTemplates] = useState<SequenceTemplate[] | null>(null);
+  const [editing, setEditing] = useState<SequenceTemplate | "new" | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    api.listSequenceTemplates().then((value) => { if (!cancelled) setTemplates(value); }).catch(() => { if (!cancelled) setTemplates([]); });
+    return () => { cancelled = true; };
+  }, []);
+  const { rows, ...paging } = usePage(templates ?? []);
+
+  async function save(input: SequenceTemplateInput) {
+    const current = editing;
+    return run(async () => {
+      const saved = current && current !== "new" ? await api.updateSequenceTemplate(current.id, input) : await api.createSequenceTemplate(input);
+      setTemplates((list) => [...(list ?? []).filter((item) => item.id !== saved.id), saved].sort((a, b) => a.name.localeCompare(b.name)));
+      setEditing(null);
+    }, `Sequence "${input.name}" saved`);
+  }
+
+  function remove(template: SequenceTemplate) {
+    if (!window.confirm(`Delete the sequence "${template.name}"? Activities already created from it are not changed.`)) return;
+    void run(async () => {
+      await api.deleteSequenceTemplate(template.id);
+      setTemplates((list) => (list ?? []).filter((item) => item.id !== template.id));
+    }, `Sequence "${template.name}" deleted`);
+  }
+
+  if (editing) return <SequenceDialog template={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSave={save} />;
+  return <>
+    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-3">
+      <p className="text-xs text-slate-500">Standard step orders (e.g. rebar → formwork → pour → cure → strip). Apply one to a work package from WBS or Planning & Schedule to create the activities and links in one go.</p>
+      {!readOnly && <button type="button" className={primaryButtonClass} onClick={() => setEditing("new")}>New sequence</button>}
+    </div>
+    {templates === null ? empty("Loading…") : templates.length === 0 ? empty(readOnly ? "No sequences yet. A company administrator can add them here." : "No sequences yet. Add the first one.") : <>
+      <div className="overflow-x-auto"><table className="w-full min-w-[760px] border-collapse text-left">
+        <thead><tr>{["Sequence", "Steps", "Updated", ""].map((heading) => <th key={heading} className={thClass}>{heading}</th>)}</tr></thead>
+        <tbody>{rows.map((template) => <tr key={template.id} className="border-t border-slate-100 align-top hover:bg-slate-50">
+          <td className="px-3 py-2 text-sm font-semibold text-slate-800">{template.name}{template.description && <small className="block font-normal text-slate-500">{template.description}</small>}</td>
+          <td className="px-3 py-2 text-xs text-slate-600">{template.steps.map((step, index) => <span key={index}>{index > 0 && <span className="px-1 text-slate-400" title={step.link_type === "SS" ? "Starts after the previous step starts" : "Starts after the previous step finishes"}>{step.link_type === "SS" ? "⇉" : "→"}{step.lag_days > 0 ? ` wait ${step.lag_days}d →` : ""}</span>}{step.title}</span>)}</td>
+          <td className="px-3 py-2 text-xs text-slate-500">{new Date(template.updated_at).toLocaleDateString()}{template.updated_by_name && <small className="block">{template.updated_by_name}</small>}</td>
+          <td className="whitespace-nowrap px-3 py-2 text-right">{!readOnly && <span className="inline-flex gap-1">
+            <button type="button" title="Edit" onClick={() => setEditing(template)} className="rounded p-1 text-slate-500 hover:bg-slate-100"><Pencil size={14} /></button>
+            <button type="button" title="Delete" onClick={() => remove(template)} className="rounded p-1 text-rose-600 hover:bg-rose-50"><Trash2 size={14} /></button>
+          </span>}</td>
+        </tr>)}</tbody>
+      </table></div>
+      <Pagination {...paging} />
+    </>}
+  </>;
+}
+
+function SequenceDialog({ template, onClose, onSave }: { template: SequenceTemplate | null; onClose: () => void; onSave: (input: SequenceTemplateInput) => Promise<boolean> }) {
+  const [name, setName] = useState(template?.name ?? "");
+  const [description, setDescription] = useState(template?.description ?? "");
+  const [steps, setSteps] = useState<SequenceStep[]>(template?.steps.map((step) => ({ ...step, hold: step.hold ?? "" })) ?? [blankStep(), blankStep()]);
+  const [busy, setBusy] = useState(false);
+  const change = (index: number, patch: Partial<SequenceStep>) => setSteps((list) => list.map((step, at) => at === index ? { ...step, ...patch } : step));
+  const move = (index: number, by: number) => setSteps((list) => {
+    const next = [...list];
+    [next[index], next[index + by]] = [next[index + by], next[index]];
+    return next;
+  });
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    await onSave({ name, description, steps: steps.map((step) => ({ ...step, hold: step.hold?.trim() || null })) });
+    setBusy(false);
+  }
+
+  return <Dialog inline wide title={template ? `Edit ${template.name}` : "New work sequence"} eyebrow="SETTINGS" onClose={onClose} onSubmit={submit} busy={busy} submitLabel="Save sequence">
+    <div className="grid gap-4 sm:grid-cols-2">
+      <label className={labelClass}>Name<input required maxLength={120} value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. RC column" className={inputClass} /></label>
+      <label className={labelClass}>Description<input maxLength={1000} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Optional" className={inputClass} /></label>
+    </div>
+    <div className="overflow-x-auto"><table className="w-full min-w-[820px] border-collapse text-left">
+      <thead><tr>{["#", "Step", "Days", "Starts after previous", "Gap (working days)", "Hold point before start", ""].map((heading) => <th key={heading} className={thClass}>{heading}</th>)}</tr></thead>
+      <tbody>{steps.map((step, index) => <tr key={index} className="border-t border-slate-100 align-top">
+        <td className="px-3 py-2 text-xs font-bold text-slate-500">{index + 1}</td>
+        <td className="px-3 py-2"><input required maxLength={200} value={step.title} onChange={(event) => change(index, { title: event.target.value })} placeholder="e.g. Fix rebar" className={`${inputClass} w-full`} /></td>
+        <td className="px-3 py-2"><input required type="number" min={0} max={3650} value={step.duration_days} onChange={(event) => change(index, { duration_days: Number(event.target.value) })} className={`${inputClass} w-20`} /></td>
+        <td className="px-3 py-2">{index === 0 ? <span className="text-xs text-slate-400">First step</span>
+          : <select value={step.link_type} onChange={(event) => change(index, { link_type: event.target.value as SequenceStep["link_type"] })} className={inputClass}><option value="FS">Previous finishes</option><option value="SS">Previous starts</option></select>}</td>
+        <td className="px-3 py-2">{index === 0 ? null : <input type="number" min={0} max={365} value={step.lag_days} onChange={(event) => change(index, { lag_days: Number(event.target.value) })} className={`${inputClass} w-20`} />}</td>
+        <td className="px-3 py-2"><input maxLength={300} value={step.hold ?? ""} onChange={(event) => change(index, { hold: event.target.value })} placeholder="e.g. Rebar inspection" className={`${inputClass} w-full`} /></td>
+        <td className="whitespace-nowrap px-3 py-2 text-right">
+          <button type="button" title="Move up" disabled={index === 0} onClick={() => move(index, -1)} className="rounded p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-30"><ArrowUp size={14} /></button>
+          <button type="button" title="Move down" disabled={index === steps.length - 1} onClick={() => move(index, 1)} className="rounded p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-30"><ArrowDown size={14} /></button>
+          <button type="button" title="Remove step" disabled={steps.length === 1} onClick={() => setSteps((list) => list.filter((_, at) => at !== index))} className="rounded p-1 text-rose-600 hover:bg-rose-50 disabled:opacity-30"><Trash2 size={14} /></button>
+        </td>
+      </tr>)}</tbody>
+    </table></div>
+    <div><button type="button" onClick={() => setSteps((list) => [...list, blankStep()])} className="inline-flex items-center gap-1 text-xs font-bold text-[#173b63] hover:underline"><Plus size={14} />Add step</button></div>
+    <p className="text-xs text-slate-500">A gap is waiting time after the previous step, e.g. 7 days of curing before stripping. A hold point is a check (inspection or approval) that must be cleared before the step can start.</p>
+  </Dialog>;
+}
+
 function ConfigurationTab({ settings, readOnly, onSave }: {
   settings: ProjectSettings;
   readOnly: boolean;
-  onSave: (input: Pick<ProjectSettings, "name" | "timezone" | "currency" | "notes" | "wbs_max_depth" | "work_days" | "progress_method">) => Promise<boolean>;
+  onSave: (input: Pick<ProjectSettings, "name" | "timezone" | "currency" | "notes" | "wbs_max_depth" | "work_days" | "progress_method" | "material_buffer_days">) => Promise<boolean>;
 }) {
-  const [form, setForm] = useState({ name: settings.name, timezone: settings.timezone, currency: settings.currency, notes: settings.notes, wbs_max_depth: settings.wbs_max_depth ?? 5, work_days: settings.work_days ?? [1, 2, 3, 4, 5, 6], progress_method: settings.progress_method ?? "duration" });
+  const [form, setForm] = useState({ name: settings.name, timezone: settings.timezone, currency: settings.currency, notes: settings.notes, wbs_max_depth: settings.wbs_max_depth ?? 5, work_days: settings.work_days ?? [1, 2, 3, 4, 5, 6], progress_method: settings.progress_method ?? "duration", material_buffer_days: settings.material_buffer_days ?? 3 });
   const [saving, setSaving] = useState(false);
 
   async function submit(event: FormEvent) {
@@ -544,6 +644,8 @@ function ConfigurationTab({ settings, readOnly, onSave }: {
       <label className={labelClass}>Maximum WBS levels<input required type="number" min={1} max={10} value={form.wbs_max_depth} onChange={(event) => setForm({ ...form, wbs_max_depth: Number(event.target.value) })} className={inputClass} /></label>
       <label className={labelClass}>WBS progress weighting<Select value={form.progress_method} onChange={(value) => setForm({ ...form, progress_method: value as ProgressMethod })} options={(Object.keys(PROGRESS_METHOD_LABELS) as ProgressMethod[]).map((value) => ({ value, label: PROGRESS_METHOD_LABELS[value] }))} />
         <span className="font-normal text-slate-500">How packages are weighted when a phase’s progress is rolled up. Falls back to planned duration where a value is missing.</span></label>
+      <label className={labelClass}>Material safety buffer (days)<input required type="number" min={0} max={60} value={form.material_buffer_days} onChange={(event) => setForm({ ...form, material_buffer_days: Number(event.target.value) })} className={inputClass} />
+        <span className="font-normal text-slate-500">Extra days added to each material’s lead time when working out the latest order date.</span></label>
     </div>
     <fieldset className={labelClass}><legend className="mb-1">Working days (activity durations count only these days)</legend>
       <div className="flex flex-wrap gap-3 font-normal">{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((name, index) => <label key={name} className="inline-flex items-center gap-1">

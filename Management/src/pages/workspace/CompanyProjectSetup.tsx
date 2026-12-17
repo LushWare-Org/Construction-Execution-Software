@@ -5,8 +5,8 @@ import { Dialog, Empty, Hint, ModuleFrame, Notice, Pagination, Panel, Pill, Sele
 import { useRefs, type RefKey, type Refs } from "./modules/refs";
 import type { Can, ModulePageProps } from "./modules/types";
 
-type FieldType = "text" | "select" | "ref" | "boolean" | "email";
-interface Field { key: string; label: string; type?: FieldType; required?: boolean; options?: string[]; ref?: RefKey; column?: boolean }
+type FieldType = "text" | "select" | "ref" | "boolean" | "email" | "number";
+interface Field { key: string; label: string; type?: FieldType; required?: boolean; options?: string[]; ref?: RefKey; column?: boolean; initial?: string; min?: number; max?: number }
 
 const resources: Array<{ key: CompanyResourceKey; label: string; hint: string; fields: Field[] }> = [
   { key: "trades", label: "Trades", hint: "The skill a worker has, e.g. Mason or Steel fixer. Labour rates can be set per trade.", fields: [
@@ -33,6 +33,7 @@ const resources: Array<{ key: CompanyResourceKey; label: string; hint: string; f
   { key: "materials", label: "Materials", hint: "Everything you buy, store and use, e.g. Cement 50 kg bag. Tick \"Kept in store\" to track its stock.", fields: [
     { key: "code", label: "Code", required: true, column: true }, { key: "name", label: "Name", required: true, column: true },
     { key: "category", label: "Category", required: true, column: true }, { key: "unit_id", label: "Unit", type: "ref", ref: "units", column: true },
+    { key: "lead_time_days", label: "Lead time (days from order to delivery)", type: "number", required: true, initial: "7", min: 0, max: 365, column: true },
     { key: "stocked", label: "Kept in store", type: "boolean", column: true }] },
   { key: "units", label: "Units", hint: "How quantities are measured: m, m², m³, t, nr, bag, hr. Use the same unit everywhere so progress adds up.", fields: [
     { key: "code", label: "Code", required: true, column: true }, { key: "name", label: "Name", required: true, column: true }] },
@@ -165,7 +166,7 @@ function CrewMembersDialog({ crew, selected, refs, onClose, onSaved }: { crew: C
 }
 
 function ResourceDialog({ resource, fields, label, refs, row, onClose, onSaved }: { resource: CompanyResourceKey; fields: Field[]; label: string; refs: Refs; row: Record<string, unknown>; onClose: () => void; onSaved: () => void }) {
-  const [values, setValues] = useState<Record<string, string | boolean>>(() => Object.fromEntries(fields.map((field) => [field.key, field.type === "boolean" ? Boolean(row[field.key] ?? true) : row[field.key] === null || row[field.key] === undefined ? (field.type === "select" && field.required ? field.options?.[0] ?? "" : "") : String(row[field.key])])));
+  const [values, setValues] = useState<Record<string, string | boolean>>(() => Object.fromEntries(fields.map((field) => [field.key, field.type === "boolean" ? Boolean(row[field.key] ?? true) : row[field.key] === null || row[field.key] === undefined ? (field.initial ?? (field.type === "select" && field.required ? field.options?.[0] ?? "" : "")) : String(row[field.key])])));
   const action = useAction();
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -174,6 +175,7 @@ function ResourceDialog({ resource, fields, label, refs, row, onClose, onSaved }
       const value = values[field.key];
       if (field.type === "boolean") input[field.key] = Boolean(value);
       else if (value === "" && (field.type === "ref" || !field.required)) input[field.key] = null;
+      else if (field.type === "number") input[field.key] = Number(value);
       else input[field.key] = value;
     }
     if (await action.run(() => row.id ? api.updateCompanyResource(resource, String(row.id), input) : api.createCompanyResource(resource, input))) onSaved();
@@ -186,7 +188,7 @@ function ResourceDialog({ resource, fields, label, refs, row, onClose, onSaved }
       const options: Option[] = field.type === "ref" && field.ref ? refs.options(field.ref).filter((option) => option.value !== row.id) : (field.options ?? []).map((option) => ({ value: option, label: option }));
       return <label key={field.key} className={labelClass}>{field.label}{field.type === "select" || field.type === "ref"
         ? <Select required={field.required} value={String(value ?? "")} onChange={(next) => set(field.key, next)} options={options} placeholder={field.required ? undefined : "Not set"} />
-        : <input type={field.type === "email" ? "email" : "text"} required={field.required} value={String(value ?? "")} onChange={(event) => set(field.key, event.target.value)} className={inputClass} />}</label>;
+        : <input type={field.type === "email" ? "email" : field.type === "number" ? "number" : "text"} min={field.min} max={field.max} step={field.type === "number" ? 1 : undefined} required={field.required} value={String(value ?? "")} onChange={(event) => set(field.key, event.target.value)} className={inputClass} />}</label>;
     })}</div>
   </Dialog>;
 }

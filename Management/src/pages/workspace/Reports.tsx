@@ -50,7 +50,7 @@ export function Reports({ projectLabel, selectedProjectId, summary, can }: Modul
               {progress.data && <Line label="Earned value SPI / CPI" value={`${progress.data.earned_value.spi?.toFixed(2) ?? "—"} / ${progress.data.earned_value.cpi?.toFixed(2) ?? "—"}`} />}
               {can("cost_items.view") && cost && <Line label="Committed, not yet received" value={money(cost.committed)} />}
               {can("cost_items.view") && cost && <Line label="Forecast remaining budget" value={money(cost.budget - cost.committed - cost.actual)} />}
-              <Line label="Materials short of requirement" value={`${summary.material_shortages ?? 0}`} />
+              <Line label="Material lines to order" value={`${summary.materials_to_order ?? 0}`} />
               <Line label="Items waiting for approval" value={`${waiting}`} />
               <Line label="Open constraints" value={`${summary.open_constraints ?? 0}`} />
             </tbody></table>
