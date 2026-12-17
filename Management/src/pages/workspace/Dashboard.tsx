@@ -121,7 +121,7 @@ export function Dashboard({ projectLabel, selectedProjectId, orders, summary, ca
     <div className={`grid gap-4 ${moneyPanel ? "lg:grid-cols-2" : ""}`}>{statusPanel}{moneyPanel}</div>
 
     <Panel title="Open work orders" icon={Clock3} action={can("work_orders.create") ? "Create work order" : undefined} onAction={onCreateOrder} primaryAction>
-      <WorkOrderTable orders={myOrders} can={can} onCommand={onCommand} onEdit={onEditOrder} />
+      <WorkOrderTable orders={myOrders} can={can} onCommand={onCommand} onOpen={(order) => { remember("workorders.view", order.code); onNavigate("Work Orders"); }} />
       {orders.length > myOrders.length && <div className="border-t border-slate-100 p-2 text-right"><button type="button" onClick={() => onNavigate("Work Orders")} className={secondaryButtonClass}>All work orders<ArrowRight size={14} /></button></div>}
     </Panel>
   </div>;
