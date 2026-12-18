@@ -4,7 +4,7 @@ import { Gantt, Tooltip, Willow, type IApi, type ICellProps, type IColumnConfig,
 import { Locale } from "@svar-ui/react-core";
 import "@svar-ui/react-gantt/all.css";
 import "./timeline.css";
-import { Bookmark, Check, ChevronsDownUp, ChevronsUpDown, CalendarClock, GitBranch, Link2, Lock, MousePointerClick, Pencil, Trash2, X } from "lucide-react";
+import { Bookmark, Check, ChevronsDownUp, ChevronsUpDown, CalendarClock, CalendarDays, CalendarRange, GitBranch, Link2, Lock, MousePointerClick, Pencil, Trash2, X } from "lucide-react";
 import { api as backend, type ActivityRecord, type BaselineActivity, type BaselineComparison, type LinkType, type MovePreview, type ScheduleActivity, type ScheduleBaseline, type ScheduleLink, type TreeRecord } from "../../../lib/api";
 import { BlockerList, readinessLabels } from "./readiness";
 import { Dialog, Empty, Notice, Pill, ProgressBar, SearchToolbar, Select, day, inputClass, labelClass, linkButtonClass, primaryButtonClass, secondaryButtonClass, useAction, useLoader, useRemembered } from "./components";
@@ -68,6 +68,13 @@ const zooms: Record<Zoom, { label: string; cellWidth: number; scales: IScaleConf
   week: { label: "Week", cellWidth: 24, scales: [{ unit: "month", step: 1, format: monthLabel }, { unit: "week", step: 1, format: (date: Date) => `Week of ${shortDate(date)}`, css: nowHead("week") }, { unit: "day", step: 1, format: (date: Date) => `${date.getDate()}`, css: nowHead("day") }] },
   month: { label: "Month", cellWidth: 100, scales: [{ unit: "year", step: 1, format: yearLabel }, { unit: "month", step: 1, format: (date: Date) => date.toLocaleDateString(undefined, { month: "short" }), css: nowHead("month") }] },
   quarter: { label: "Quarter", cellWidth: 130, scales: [{ unit: "year", step: 1, format: yearLabel }, { unit: "quarter", step: 1, format: (date: Date) => `Q${Math.floor(date.getMonth() / 3) + 1}`, css: nowHead("quarter") }] }
+};
+
+const compactZooms: Record<Zoom, { label: string; cellWidth: number; scales: IScaleConfig[] }> = {
+  day: { label: "Day", cellWidth: 34, scales: [{ unit: "month", step: 1, format: monthLabel }, { unit: "day", step: 1, format: (date: Date) => `${date.getDate()}`, css: nowHead("day") }] },
+  week: { label: "Week", cellWidth: 84, scales: [{ unit: "month", step: 1, format: monthLabel }, { unit: "week", step: 1, format: shortDate, css: nowHead("week") }] },
+  month: zooms.month,
+  quarter: zooms.quarter
 };
 
 function barType(row: ActivityRecord, cpm: Cpm) {
@@ -283,8 +290,13 @@ interface TimelineProps {
 }
 
 export function ScheduleTimeline({ projectId, canBaseline, activities, register, links, wbs, workDays, projectFinish, loading, canEdit, onOpen, onChanged }: TimelineProps) {
-  const [savedZoom, setZoom] = useRemembered<Zoom>("timeline.zoom", "day");
-  const zoom: Zoom = savedZoom in zooms ? savedZoom : "day";
+  const [layout, setLayout] = useRemembered<"days" | "compact">("timeline.layout", "days");
+  const compact = layout === "compact";
+  const [savedZoom, setDayZoom] = useRemembered<Zoom>("timeline.zoom", "day");
+  const [savedCompactZoom, setCompactZoom] = useRemembered<Zoom>("timeline.zoom.compact", "week");
+  const zoomSet = compact ? compactZooms : zooms;
+  const zoom: Zoom = (compact ? savedCompactZoom : savedZoom) in zoomSet ? (compact ? savedCompactZoom : savedZoom) : compact ? "week" : "day";
+  const setZoom = compact ? setCompactZoom : setDayZoom;
   const [search, setSearch] = useState("");
   const [wbsFilter, setWbsFilter] = useState("");
   const [only, setOnly] = useState({ late: false, critical: false, blocked: false, hideFinished: false, behind: false });
@@ -540,7 +552,7 @@ export function ScheduleTimeline({ projectId, canBaseline, activities, register,
         <SearchToolbar value={search} onChange={setSearch} placeholder="Find an activity, package, location or person" />
         <Select value={wbsFilter} onChange={setWbsFilter} placeholder="All work packages" options={[...wbs].sort(byCode).map((node) => ({ value: node.id, label: `${node.code} ${node.name}` }))} className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-700 sm:w-auto sm:min-w-48" />
         {wide && <div role="group" aria-label="Zoom" className="inline-flex h-10 overflow-hidden rounded-lg border border-slate-300">
-          {(Object.keys(zooms) as Zoom[]).map((key) => <button key={key} type="button" aria-pressed={zoom === key} onClick={() => setZoom(key)} className={`px-3 text-sm font-semibold ${zoom === key ? "bg-[#173b63] text-white" : "bg-white text-slate-700 hover:bg-slate-50"}`}>{zooms[key].label}</button>)}
+          {(Object.keys(zooms) as Zoom[]).map((key) => <button key={key} type="button" aria-pressed={zoom === key} onClick={() => setZoom(key)} className={`px-3 text-sm font-semibold ${zoom === key ? "bg-[#173b63] text-white" : "bg-white text-slate-700 hover:bg-slate-50"}`}>{zoomSet[key].label}</button>)}
         </div>}
         {baselines.data.length > 0 && <label className="inline-flex w-full items-center gap-2 text-sm font-semibold text-slate-600 sm:w-auto">
           <span className="shrink-0">Compare with</span>
@@ -558,6 +570,10 @@ export function ScheduleTimeline({ projectId, canBaseline, activities, register,
         <button type="button" aria-pressed={only.hideFinished} onClick={() => toggle("hideFinished")} className={chip(only.hideFinished)}>Hide finished</button>
         {filtered && <button type="button" className={linkButtonClass} onClick={() => { setSearch(""); setWbsFilter(""); setChain(null); setOnly(clearOnly); }}>Clear filters</button>}
         {wide && <div className="ml-auto flex flex-wrap gap-2">
+          <button type="button" className={`${secondaryButtonClass} min-h-9 px-3`} aria-pressed={compact} onClick={() => setLayout(compact ? "days" : "compact")}
+            title={compact ? "Show a column for every day" : "Combine days into week columns for a shorter, wider view"}>
+            {compact ? <CalendarDays size={16} /> : <CalendarRange size={16} />}{compact ? "Day-by-day view" : "Compact view"}
+          </button>
           <button type="button" className={`${secondaryButtonClass} min-h-9 px-3`} onClick={goToday}><CalendarClock size={16} />Today</button>
           <button type="button" className={`${secondaryButtonClass} min-h-9 px-3`} title="Open every package" onClick={() => setAllOpen(true)}><ChevronsUpDown size={16} />Expand</button>
           <button type="button" className={`${secondaryButtonClass} min-h-9 px-3`} title="Show only the package rows" onClick={() => setAllOpen(false)}><ChevronsDownUp size={16} />Collapse</button>
@@ -593,7 +609,7 @@ export function ScheduleTimeline({ projectId, canBaseline, activities, register,
           </div>, overlay.target)}
           <Locale words={mondayFirst}><Willow fonts={false}>
             <Tooltip api={api ?? undefined} content={TaskTip}>
-              <Gantt init={init} readonly={!editable} tasks={tasks} links={ganttLinks} taskTypes={taskTypes} scales={zooms[zoom].scales} cellWidth={zooms[zoom].cellWidth}
+              <Gantt init={init} readonly={!editable} tasks={tasks} links={ganttLinks} taskTypes={taskTypes} scales={zoomSet[zoom].scales} cellWidth={zoomSet[zoom].cellWidth}
                 start={range.start} end={range.end} lengthUnit="day" cellHeight={comparing ? 40 : 36} scaleHeight={30} gridWidth={390} columns={columns} taskTemplate={BarLabel} highlightTime={highlightTime} />
             </Tooltip>
           </Willow></Locale>
