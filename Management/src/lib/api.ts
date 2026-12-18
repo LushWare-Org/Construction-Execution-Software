@@ -332,6 +332,33 @@ export interface Schedule {
   activities: ScheduleActivity[];
 }
 
+export interface ScheduleBaseline {
+  id: string;
+  name: string;
+  note: string | null;
+  planned_start: string | null;
+  planned_finish: string | null;
+  activity_count: number;
+  created_by_name: string | null;
+  created_at: string;
+}
+
+export interface BaselineActivity { activity_id: string; start_date: string | null; finish_date: string | null; start_slip: number | null; finish_slip: number | null }
+
+export interface BaselineComparison extends ScheduleBaseline {
+  summary: { planned_finish: string | null; forecast_finish: string | null; finish_slip: number | null; late: number; early: number; on_plan: number; added: number; removed: number };
+  activities: BaselineActivity[];
+}
+
+export interface MovePreview {
+  changes: Array<{ id: string; code: string; title: string; from_start: string; from_finish: string; to_start: string; to_finish: string; duration_days: number; pushed: boolean }>;
+  held: Array<{ id: string; code: string; title: string; status: string; needed_start: string }>;
+  too_early: Array<{ id: string; code: string; title: string; link_type: LinkType }>;
+  finish_before: string | null;
+  finish_after: string | null;
+  applied: boolean;
+}
+
 export interface Progress {
   as_of: string;
   percent_complete: number;
@@ -648,6 +675,13 @@ export const api = {
   commandTimesheet: (projectId: string, id: string, command: "submit" | "approve" | "reject" | "reopen") =>
     request<{ id: string; status: string }>(`/field/projects/${projectId}/timesheets/${id}/${command}`, { method: "POST" }),
   getSchedule: (projectId: string) => request<Schedule>(`/projects/${projectId}/schedule`),
+  moveActivity: (projectId: string, input: { activity_id: string; start_date: string; duration_days: number; apply: boolean }) =>
+    request<MovePreview>(`/projects/${projectId}/schedule/move`, { method: "POST", body: JSON.stringify(input) }),
+  listBaselines: (projectId: string) => request<ScheduleBaseline[]>(`/projects/${projectId}/schedule/baselines`),
+  getBaseline: (projectId: string, id: string) => request<BaselineComparison>(`/projects/${projectId}/schedule/baselines/${id}`),
+  createBaseline: (projectId: string, input: { name: string; note?: string | null }) =>
+    request<ScheduleBaseline>(`/projects/${projectId}/schedule/baselines`, { method: "POST", body: JSON.stringify(input) }),
+  deleteBaseline: (projectId: string, id: string) => request<null>(`/projects/${projectId}/schedule/baselines/${id}`, { method: "DELETE" }),
   listActivities: (projectId: string, wbsNodeId?: string) => request<ActivityRecord[]>(`/projects/${projectId}/activities${wbsNodeId ? `?wbs_node_id=${wbsNodeId}` : ""}`),
   getActivity: (projectId: string, id: string) => request<ActivityRecord>(`/projects/${projectId}/activities/${id}`),
   createActivity: (projectId: string, input: ActivityInput) => request<ActivityRecord>(`/projects/${projectId}/activities`, { method: "POST", body: JSON.stringify(input) }),

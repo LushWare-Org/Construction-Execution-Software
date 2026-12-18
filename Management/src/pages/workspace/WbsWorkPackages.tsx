@@ -72,7 +72,7 @@ export function WbsWorkPackages({ projectLabel, selectedProjectId, can, onNaviga
   const [notice, setNotice] = useState<string | null>(null);
   const openItem = (id: string, section?: string) => { setOpen({ id, section }); window.scrollTo({ top: 0 }); };
   const modeTabs: Record<string, Mode> = { "Work packages": "WBS", Locations: "Locations" };
-  if (adding && selectedProjectId) return <ActivityDialog projectId={selectedProjectId} editing={{ wbs_node_id: adding }} canEdit={can("schedule_activities.edit")} onClose={() => setAdding(null)}
+  if (adding && selectedProjectId) return <ActivityDialog projectId={selectedProjectId} editing={{ wbs_node_id: adding }} canEdit={can("schedule_activities.edit")} canOverride={can("schedule_activities.approve")} onClose={() => setAdding(null)}
     onSaved={(message) => { setAdding(null); setNotice(`${message} It also shows in Schedule.`); setVersion((current) => current + 1); }} />;
   if (mode === "WBS" && open && selectedProjectId) return <div className="space-y-5">
     {notice && <Notice notice={notice} onClose={() => setNotice(null)} />}

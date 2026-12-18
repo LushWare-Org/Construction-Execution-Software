@@ -23,7 +23,10 @@
     },
     {
       "name": "resources",
-      "port": 4003
+      "port": 4003,
+      "publicRoutes": [
+        "/api/public/jobs/material-alerts"
+      ]
     },
     {
       "name": "cost",

@@ -1,10 +1,11 @@
-import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowRight, CalendarDays, Check, ClipboardList, Clock, FileSpreadsheet, Link2, Lock, Pencil, Plus, Trash2 } from "lucide-react";
+import { Fragment, lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
+import { ArrowRight, CalendarDays, Check, ClipboardList, Clock, FileSpreadsheet, Link2, Lock, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { ImportPage, findBy, toDate, toNumber, type ImportRow } from "./modules/importer";
 import { api, ApiError, HOLD_POINT_TYPES, LINK_TYPE_LABELS, type ActivityInput, type ActivityRecord, type ActivityResource, type ActivityResourceType, type HoldPointInput, type LinkType, type TreeRecord } from "../../lib/api";
 import { suggestWbs } from "../../lib/wbs-match";
 import { useRefs } from "./modules/refs";
-import { ApplySequenceDialog, BlockerList, ReadinessToggle, readinessLabels, useExpanded } from "./modules/readiness";
+import { ApplySequenceDialog, BlockerList, ReadinessToggle, useExpanded } from "./modules/readiness";
+const ScheduleTimeline = lazy(() => import("./modules/timeline").then((module) => ({ default: module.ScheduleTimeline })));
 import { Dialog, Empty, FieldGroup, FilterChips, FormTabs, ModuleFrame, MoreOptions, Req, Notice, Pagination, Panel, Pill, ProgressBar, iconButtonClass, SearchToolbar, Select, TabBar, dangerButtonClass, day, takeRemembered, today, inputClass, labelClass, linkButtonClass, primaryButtonClass, secondaryButtonClass, tdClass, thClass, useAction, useLoader, usePage } from "./modules/components";
 import type { ModulePageProps } from "./modules/types";
 
@@ -12,7 +13,6 @@ const DAY = 86_400_000;
 const toTime = (value: string | null | undefined) => value ? new Date(`${value.slice(0, 10)}T00:00:00Z`).getTime() : NaN;
 const activityStatuses = ["Not started", "In progress", "On hold", "Completed", "Cancelled"];
 const views = ["Activities", "Timeline", "Order of work"];
-const hatched = "repeating-linear-gradient(135deg, rgb(245 158 11 / 0.55) 0 4px, rgb(245 158 11 / 0.2) 4px 8px)";
 const LATE = "__late";
 const CRITICAL = "__critical";
 const resourceTypes: Array<{ value: ActivityResourceType; label: string; unit: string }> = [
@@ -101,7 +101,6 @@ export function PlanningSchedule({ projectLabel, selectedProjectId, can }: Modul
   });
   const blankLink = { predecessor_id: "", successor_id: "", link_type: "FS" as LinkType, lag_days: "0", location_id: "" };
   const [link, setLink] = useState(blankLink);
-  const [onlyCritical, setOnlyCritical] = useState(false);
   const [view, setView] = useState(views[0]);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
@@ -109,29 +108,12 @@ export function PlanningSchedule({ projectLabel, selectedProjectId, can }: Modul
   const [onlyLate, setOnlyLate] = useState(false);
   const [readinessFilter, setReadinessFilter] = useState(() => takeRemembered("planning.readiness") ?? "");
   const [sortBy, setSortBy] = useState<"start" | "sequence">("start");
-  const [focus, setFocus] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
   const [importing, setImporting] = useState(false);
   const expanded = useExpanded();
 
   const activities = schedule.data?.activities ?? [];
   const names = new Map(activities.map((activity) => [activity.id, `${activity.activity_code ? `${activity.activity_code} ` : ""}${activity.title}`]));
-  const shown = onlyCritical ? activities.filter((activity) => activity.cpm?.critical) : activities;
-  const times = activities.flatMap((activity) => [toTime(activity.start_date), toTime(activity.finish_date), toTime(activity.cpm?.lateFinish)]).filter(Number.isFinite);
-  const start = times.length ? Math.min(...times) : 0;
-  const end = times.length ? Math.max(...times) + DAY : 1;
-  const span = Math.max(DAY, end - start);
-  const position = (from: string, to: string) => ({ left: `${((toTime(from) - start) / span) * 100}%`, width: `${Math.max(0.6, ((toTime(to) + DAY - toTime(from)) / span) * 100)}%` });
-  const todayLeft = ((Date.now() - start) / span) * 100;
-  const months: Array<{ label: string; left: number }> = [];
-  if (times.length) {
-    const cursor = new Date(start); cursor.setUTCDate(1);
-    while (cursor.getTime() < end) {
-      const left = ((cursor.getTime() - start) / span) * 100;
-      if (left >= 0) months.push({ label: cursor.toLocaleDateString(undefined, { month: "short", year: "2-digit", timeZone: "UTC" }), left });
-      cursor.setUTCMonth(cursor.getUTCMonth() + 1);
-    }
-  }
   const critical = activities.filter((activity) => activity.cpm?.critical).length;
   const { rows: linkRows, ...linkPaging } = usePage(schedule.data?.links ?? []);
 
@@ -148,9 +130,6 @@ export function PlanningSchedule({ projectLabel, selectedProjectId, can }: Modul
   const { rows: registerPage, ...registerPaging } = usePage(registerRows, `${search}|${statusFilter}|${readinessFilter}|${wbsFilter}|${onlyLate}|${sortBy}`);
   const lateCount = register.data.filter((activity) => activity.late).length;
   const countOf = (state: string) => register.data.filter((activity) => activity.readiness === state).length;
-  const readinessById = new Map(register.data.map((activity) => [activity.id, activity]));
-  const focusBefore = new Set((schedule.data?.links ?? []).filter((item) => item.successor_id === focus).map((item) => item.predecessor_id));
-  const focusAfter = new Set((schedule.data?.links ?? []).filter((item) => item.predecessor_id === focus).map((item) => item.successor_id));
   const canEdit = can("schedule_activities.edit");
   const chipValue = onlyLate ? LATE : readinessFilter;
   function pickChip(value: string) {
@@ -191,7 +170,7 @@ export function PlanningSchedule({ projectLabel, selectedProjectId, can }: Modul
 
   const options = activities.map((activity) => ({ value: activity.id, label: names.get(activity.id) ?? activity.title }));
 
-  if (editing && selectedProjectId) return <ActivityDialog projectId={selectedProjectId} editing={editing} canEdit={canEdit} canDelete={can("schedule_activities.delete")}
+  if (editing && selectedProjectId) return <ActivityDialog projectId={selectedProjectId} editing={editing} canEdit={canEdit} canDelete={can("schedule_activities.delete")} canOverride={can("schedule_activities.approve")}
     onClose={() => { setEditing(null); reload(); }} onSaved={(message) => void afterSave(message)} onDeleted={(message) => { setEditing(null); action.setNotice(message); reload(); }} />;
   if (applying && selectedProjectId) return <ApplySequenceDialog projectId={selectedProjectId} packages={wbsRows.filter((row) => row.type !== "phase" && row.status !== "Cancelled").map((row) => ({ id: row.id, label: `${row.code} ${row.name}` }))} onClose={() => setApplying(false)}
     onApplied={(plan) => { setApplying(false); action.setNotice(`"${plan.template}" applied to ${plan.package}: ${plan.create} activit${plan.create === 1 ? "y" : "ies"} added, ${plan.new_links} link${plan.new_links === 1 ? "" : "s"}, ${plan.holds_added ?? 0} check${plan.holds_added === 1 ? "" : "s"}.`); reload(); }} />;
@@ -262,47 +241,10 @@ export function PlanningSchedule({ projectLabel, selectedProjectId, can }: Modul
       </Panel>}
 
       {view === views[1] && <Panel title="Timeline" icon={CalendarDays}>
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-slate-100 px-4 py-3 text-sm text-slate-600">
-          <span className="inline-flex items-center gap-1.5"><i className="h-3 w-6 rounded bg-rose-500" />Critical — no spare time</span>
-          <span className="inline-flex items-center gap-1.5"><i className="h-3 w-6 rounded bg-blue-500" />Has spare time</span>
-          <span className="inline-flex items-center gap-1.5"><i className="h-2 w-6 rounded bg-slate-300" />Spare time</span>
-          <span className="inline-flex items-center gap-1.5"><i className="h-3 w-6 rounded" style={{ background: hatched }} />Cannot start yet</span>
-          <span className="inline-flex items-center gap-1.5"><i className="h-4 w-0.5 bg-amber-500" />Today</span>
-          <span>Forecast finish <strong className="text-slate-900">{day(schedule.data?.project_finish)}</strong></span>
-          <label className="ml-auto inline-flex min-h-10 items-center gap-2 font-semibold text-slate-700"><input type="checkbox" checked={onlyCritical} onChange={(event) => setOnlyCritical(event.target.checked)} />Only critical work</label>
-        </div>
-        <p className="border-b border-slate-100 px-4 py-2 text-sm text-slate-600">Tap an activity to highlight the work before and after it.</p>
-        {shown.length === 0 ? <Empty>{schedule.loading ? "Loading…" : "No activities yet."}</Empty> : <div className="overflow-x-auto"><div className="min-w-[900px]">
-          <div className="grid grid-cols-[260px_1fr] border-b border-slate-100 bg-slate-50 text-xs font-semibold text-slate-600 md:grid-cols-[320px_1fr]">
-            <div className="px-4 py-2">Activity</div>
-            <div className="relative h-8">{months.map((month) => <span key={month.label + month.left} className="absolute top-2 border-l border-slate-300 pl-1" style={{ left: `${month.left}%` }}>{month.label}</span>)}</div>
-          </div>
-          {shown.map((activity) => {
-            const cpm = activity.cpm;
-            const bar = position(activity.start_date, activity.finish_date);
-            const floatBar = cpm && cpm.totalFloat > 0 ? position(activity.finish_date, cpm.lateFinish) : null;
-            const state = readinessById.get(activity.id);
-            const waiting = Boolean(state?.readiness.startsWith("Waiting"));
-            const role = focus === activity.id ? "focus" : focusBefore.has(activity.id) ? "before" : focusAfter.has(activity.id) ? "after" : null;
-            const rowTone = role === "focus" ? "bg-blue-50" : role === "before" ? "bg-amber-50" : role === "after" ? "bg-sky-50" : "hover:bg-slate-50";
-            return <div key={activity.id} className={`grid cursor-pointer grid-cols-[260px_1fr] border-b border-slate-100 md:grid-cols-[320px_1fr] ${rowTone} ${focus && !role ? "opacity-50" : ""}`} onClick={() => setFocus(focus === activity.id ? null : activity.id)}>
-              <div className="flex items-center gap-2 px-4 py-2">
-                <div className="min-w-0 flex-1">
-                  <p className={`flex items-center gap-1 truncate text-sm font-semibold ${cpm?.critical ? "text-rose-700" : "text-slate-800"}`}>{waiting && <Lock size={13} className="shrink-0 text-amber-600" />}{role === "before" && <span className="rounded bg-amber-200 px-1 text-xs font-bold text-amber-900">BEFORE</span>}{role === "after" && <span className="rounded bg-sky-200 px-1 text-xs font-bold text-sky-900">AFTER</span>}<span className="truncate">{names.get(activity.id)}</span></p>
-                  <p className="truncate text-xs text-slate-600">{waiting && state?.blockers[0] ? <span className="text-amber-700">{state.blockers[0].text}{state.blockers.length > 1 ? ` (+${state.blockers.length - 1} more)` : ""}</span> : <>{day(activity.start_date)} → {day(activity.finish_date)} · {cpm ? cpm.totalFloat > 0 ? `${cpm.totalFloat} d spare` : "no spare time" : "—"} · {Math.round(activity.percent_complete)}%</>}</p>
-                </div>
-                {canEdit && <button type="button" className={linkButtonClass} onClick={(event) => { event.stopPropagation(); setEditing({ id: activity.id }); }}>Open</button>}
-              </div>
-              <div className="relative h-12">
-                {todayLeft >= 0 && todayLeft <= 100 && <span className="absolute inset-y-0 w-0.5 bg-amber-500/70" style={{ left: `${todayLeft}%` }} />}
-                {floatBar && <span className="absolute top-[22px] h-1.5 rounded bg-slate-300" style={floatBar} title={`Can slip ${cpm?.totalFloat} days`} />}
-                <span className={`absolute top-3.5 h-5 overflow-hidden rounded ${waiting ? "ring-1 ring-amber-500" : cpm?.critical ? "bg-rose-500/30" : "bg-blue-500/30"}`} style={waiting ? { ...bar, background: hatched } : bar} title={`${activity.title}: ${Math.round(Number(activity.percent_complete) || 0)}% complete${waiting && state ? ` · ${readinessLabels[state.readiness] ?? state.readiness}` : ""}`}>
-                  <span className={`block h-full ${cpm?.critical ? "bg-rose-500" : "bg-blue-500"}`} style={{ width: `${Math.min(100, Number(activity.percent_complete) || 0)}%` }} />
-                </span>
-              </div>
-            </div>;
-          })}
-        </div></div>}
+        <Suspense fallback={<Empty>Loading the timeline…</Empty>}>
+          <ScheduleTimeline projectId={selectedProjectId} canBaseline={can("schedule_activities.approve")} activities={activities} register={register.data} links={schedule.data?.links ?? []} wbs={wbsRows} workDays={schedule.data?.work_days ?? []}
+            projectFinish={schedule.data?.project_finish ?? null} loading={schedule.loading || register.loading} canEdit={canEdit} onOpen={open} onChanged={reload} />
+        </Suspense>
       </Panel>}
 
       {view === views[2] && <Panel title="Order of work" icon={Link2} action={can("schedule_activities.create") ? "Apply a standard sequence" : undefined} onAction={() => setApplying(true)}>
@@ -349,7 +291,7 @@ export function PlanningSchedule({ projectLabel, selectedProjectId, can }: Modul
 
 type ResourceRow = Omit<ActivityResource, "id" | "resource_name">;
 
-export function ActivityDialog({ projectId, editing, canEdit, canDelete = false, onClose, onSaved, onDeleted }: { projectId: string; editing: Editing; canEdit: boolean; canDelete?: boolean; onClose: () => void; onSaved: (message: string) => void; onDeleted?: (message: string) => void }) {
+export function ActivityDialog({ projectId, editing, canEdit, canDelete = false, canOverride = false, onClose, onSaved, onDeleted }: { projectId: string; editing: Editing; canEdit: boolean; canDelete?: boolean; canOverride?: boolean; onClose: () => void; onSaved: (message: string) => void; onDeleted?: (message: string) => void }) {
   const refs = useRefs(projectId, ["wbs", "locations", "members", "trades", "equipment", "materials"]);
   const settings = useLoader(() => api.getProjectSettings(projectId), [projectId], null);
   const existing = useLoader(() => editing.id ? api.getActivity(projectId, editing.id) : Promise.resolve(null), [projectId, editing.id], null as ActivityRecord | null);
@@ -362,6 +304,8 @@ export function ActivityDialog({ projectId, editing, canEdit, canDelete = false,
   const [loadedId, setLoadedId] = useState<string | null>(null);
   const [blocked, setBlocked] = useState<{ blockers: string[]; canOverride: boolean } | null>(null);
   const [overrideReason, setOverrideReason] = useState("");
+  const [forceStart, setForceStart] = useState(false);
+  const [tab, setTab] = useState<string | undefined>(undefined);
   const [hold, setHold] = useState<HoldPointInput>({ type: "Inspection", description: "", required_for: "start", due_date: null });
   const [wbsMode, setWbsMode] = useState<"auto" | "manual">(editing.wbs_node_id || editing.id ? "manual" : "auto");
   const record = existing.data;
@@ -400,6 +344,12 @@ export function ActivityDialog({ projectId, editing, canEdit, canDelete = false,
 
   const set = (key: keyof typeof form) => (value: string) => setForm((current) => ({ ...current, [key]: value }));
   const fromWorkOrders = (record?.work_orders ?? 0) > 0;
+  const startLocked = Boolean(record && record.status === "Not started" && !record.actual_start && record.blockers.length > 0);
+  const startHeld = startLocked && !forceStart;
+  const starting = startLocked && (form.status === "In progress" || form.status === "Completed" || Boolean(form.actual_start));
+  const statusOptions = activityStatuses.filter((value) => !(startHeld && (value === "In progress" || value === "Completed"))).map((value) => ({ value, label: value }));
+  const startToday = () => setForm((current) => ({ ...current, status: "In progress", actual_start: current.actual_start || today() }));
+  const finishToday = () => setForm((current) => ({ ...current, status: "Completed", actual_start: current.actual_start || today(), actual_finish: today() }));
   const wbs = (refs.rows.wbs ?? []) as TreeRecord[];
   const locations = (refs.rows.locations ?? []) as TreeRecord[];
   const chosenWbs = wbs.find((row) => row.id === form.wbs_node_id);
@@ -425,8 +375,9 @@ export function ActivityDialog({ projectId, editing, canEdit, canDelete = false,
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (starting && forceStart && overrideReason.trim().length < 5) { action.setError("Write why it is safe to start anyway (Progress tab) before saving."); return; }
     const input: ActivityInput = {
-      ...(blocked?.canOverride && overrideReason.trim() ? { override_reason: overrideReason.trim() } : {}),
+      ...((blocked?.canOverride || (starting && forceStart)) && overrideReason.trim() ? { override_reason: overrideReason.trim() } : {}),
       ...(form.activity_code.trim() && form.activity_code.trim() !== record?.activity_code ? { activity_code: form.activity_code.trim() } : {}),
       title: form.title.trim(), description: form.description.trim(), wbs_node_id: form.wbs_node_id || null, location_id: form.location_id || null,
       start_date: form.start_date, duration_days: Number(form.duration_days) || 0, actual_start: form.actual_start || null, actual_finish: form.actual_finish || null,
@@ -479,8 +430,12 @@ export function ActivityDialog({ projectId, editing, canEdit, canDelete = false,
         ? <label className={labelClass}><span>Reason to go ahead anyway — kept in the history<Req /></span><textarea rows={2} required minLength={5} value={overrideReason} onChange={(event) => setOverrideReason(event.target.value)} placeholder="Why is it safe to proceed?" className={inputClass} /></label>
         : <p>Clear the items above first, or ask someone allowed to approve the schedule to override.</p>}
     </div>}
+    {startLocked && !blocked && tab !== "Progress" && <p className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm text-amber-900">
+      <Lock size={16} /><strong>Cannot start yet</strong> — {record!.blockers[0].text}{record!.blockers.length > 1 ? ` (+${record!.blockers.length - 1} more)` : ""}
+      <button type="button" className={linkButtonClass} onClick={() => setTab("Progress")}>See why</button>
+    </p>}
 
-    <FormTabs tabs={[
+    <FormTabs active={tab} onChange={setTab} tabs={[
     { label: "The activity", required: true, content: <>
       <div className="grid gap-4 sm:grid-cols-2">
         <label className={`${labelClass} sm:col-span-2`}><span>What is the work?<Req /></span><input autoFocus={!record} required value={form.title} onChange={(event) => set("title")(event.target.value)} placeholder="e.g. Foundation concreting Block A" className={inputClass} /></label>
@@ -551,12 +506,28 @@ export function ActivityDialog({ projectId, editing, canEdit, canDelete = false,
         <button type="button" disabled={action.busy || !hold.description.trim()} className={secondaryButtonClass} onClick={() => void addHold()}><Plus size={18} />Add</button>
       </div>}
     </> },
-    { label: "Progress", hint: record && fromWorkOrders
+    { label: "Progress", alert: startLocked, count: startLocked ? record!.blockers.length : undefined, hint: record && fromWorkOrders
       ? `Progress comes from the ${record.work_orders} linked work order${record.work_orders === 1 ? "" : "s"}, from approved daily reports.`
       : "Link work orders to this activity and progress fills in from approved daily reports.", content: record && <>
+      {startLocked && <div className="grid gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+        <p className="flex items-center gap-2 font-semibold"><Lock size={16} />This activity cannot start yet</p>
+        <BlockerList row={record} />
+        {!forceStart && (canOverride
+          ? <button type="button" className={`${secondaryButtonClass} w-max`} onClick={() => setForceStart(true)}>Start anyway…</button>
+          : <p>Clear the items above first, or ask someone allowed to approve the schedule to start it.</p>)}
+        {forceStart && <>
+          <label className={labelClass}><span>Why is it safe to start anyway? Kept in the history<Req /></span><textarea rows={2} minLength={5} value={overrideReason} onChange={(event) => setOverrideReason(event.target.value)} placeholder="e.g. Consultant approved by phone, written approval to follow" className={inputClass} /></label>
+          <button type="button" className={`${linkButtonClass} w-max`} onClick={() => { setForceStart(false); setOverrideReason(""); setForm((current) => ({ ...current, status: record.status, actual_start: record.actual_start ?? "", actual_finish: record.actual_finish ?? "" })); }}>Cancel — keep it locked</button>
+        </>}
+      </div>}
+      {canEdit && (form.status === "Not started" || form.status === "In progress") && <div className="flex flex-wrap items-center gap-2">
+        {form.status === "Not started" && <button type="button" disabled={startHeld} title={startHeld ? "Locked until the items above are cleared" : undefined} className={startHeld ? `${secondaryButtonClass} cursor-not-allowed` : primaryButtonClass} onClick={startToday}>{startHeld ? <Lock size={16} /> : <Play size={16} />}Start today</button>}
+        {form.status === "In progress" && <button type="button" className={primaryButtonClass} onClick={finishToday}><Check size={16} />Finish today</button>}
+        <span className="text-sm text-slate-600">{startHeld ? "Starting is locked." : "Fills in the date below. Press Save to keep it."}</span>
+      </div>}
       <div className="grid gap-4 sm:grid-cols-4">
-        <label className={labelClass}>Status<Select value={form.status} onChange={set("status")} options={activityStatuses.map((value) => ({ value, label: value }))} /></label>
-        <label className={labelClass}>Actually started<input type="date" max={today()} value={form.actual_start} onChange={(event) => set("actual_start")(event.target.value)} className={inputClass} /></label>
+        <label className={labelClass}>Status<Select value={form.status} onChange={set("status")} options={statusOptions} /></label>
+        <label className={labelClass}>Actually started<input type="date" max={today()} disabled={startHeld} title={startHeld ? "Locked until the activity can start" : undefined} value={form.actual_start} onChange={(event) => set("actual_start")(event.target.value)} className={inputClass} /></label>
         <label className={labelClass}>Actually finished<input type="date" max={today()} min={form.actual_start || undefined} disabled={!form.actual_start} value={form.actual_finish} onChange={(event) => set("actual_finish")(event.target.value)} className={inputClass} /></label>
         <label className={labelClass}>% done<input type="number" inputMode="numeric" min={0} max={100} disabled={fromWorkOrders || form.status === "Completed"} value={form.status === "Completed" && !fromWorkOrders ? "100" : form.percent_complete} onChange={(event) => set("percent_complete")(event.target.value)} className={inputClass} /></label>
       </div>
