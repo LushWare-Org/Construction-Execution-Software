@@ -34,7 +34,7 @@ const toDay = (value: string) => Math.round(Date.parse(`${value.slice(0, 10)}T00
 const toDate = (day: number) => new Date(day * DAY).toISOString().slice(0, 10);
 const isoWeekday = (day: number) => ((((day + 3) % 7) + 7) % 7) + 1;
 
-function workCalendar(workDays: readonly number[]) {
+export function workCalendar(workDays: readonly number[]) {
   const working = new Set(workDays.filter((day) => day >= 1 && day <= 7));
   if (working.size === 0) for (const day of ALL_DAYS) working.add(day);
   const perWeek = working.size;

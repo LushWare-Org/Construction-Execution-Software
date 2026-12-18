@@ -4,10 +4,12 @@ import { Activity, Bell, Check, ChevronDown, Construction, LogOut, Settings, Use
 import { api, type AppNotification, type Project, type PublicBranding } from "../lib/api";
 import type { ModuleName, WorkOrder } from "./workspace/modules/types";
 import { moduleTitles } from "./workspace/modules/moduleRoutes";
+import { remember } from "./workspace/modules/components";
 
 const notificationTargets: Record<string, ModuleName> = {
   daily_log: "Daily Logs", timesheet: "Workforce", requisition: "Materials & Procurement", purchase_order: "Materials & Procurement",
-  goods_receipt: "Materials & Procurement", work_order: "Work Orders", inspection: "Quality & Inspections", site_issue: "Site Coordination"
+  goods_receipt: "Materials & Procurement", work_order: "Work Orders", inspection: "Quality & Inspections", site_issue: "Site Coordination",
+  material_plan: "Materials & Procurement"
 };
 
 function timeAgo(value: string) {
@@ -98,6 +100,7 @@ export function Navbar({
       void api.markNotificationRead(item.id).catch(() => undefined);
     }
     const target = item.entity_type ? notificationTargets[item.entity_type] : undefined;
+    if (item.entity_type === "material_plan") remember("tab.materials", "Requirements");
     if (target) onNavigate(target);
     setShowNotifications(false);
   }

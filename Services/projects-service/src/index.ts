@@ -4,6 +4,8 @@ import { registerTreeRoutes } from "./tree-routes.js";
 import { registerActivityRoutes } from "./activity-routes.js";
 import { registerScheduleRoutes } from "./schedule-routes.js";
 import { registerSequenceRoutes } from "./sequence-routes.js";
+import { registerBaselineRoutes } from "./baseline-routes.js";
+import { registerMoveRoutes } from "./move-routes.js";
 
 const service = createService("projects", 4001);
 const { app, db, projectContext } = service;
@@ -214,5 +216,7 @@ registerTreeRoutes(service);
 registerActivityRoutes(service);
 registerScheduleRoutes(service);
 registerSequenceRoutes(service);
+registerBaselineRoutes(service);
+registerMoveRoutes(service);
 
 await service.start();
