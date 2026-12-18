@@ -1,17 +1,26 @@
 import { useEffect, useMemo, useState } from "react";
-import { Database, Pencil, Trash2 } from "lucide-react";
+import { Database, type LucideIcon } from "lucide-react";
 import { ENTITIES, type EntityDefinition, type EntityKey } from "@cems/entities";
 import { entityApi, type EntityInput, type EntityRecord } from "../../../lib/api";
 import { cache } from "../../../lib/cache";
-import { MetricCompact, Pagination, Panel, SearchToolbar, usePage } from "../modules/components";
+import { Empty, FilterChips, MetricCompact, Notice, Pagination, Panel, RowActions, SearchToolbar, secondaryButtonClass, tdClass, thClass, usePage } from "../modules/components";
 import { fieldOf, formatValue, isNumeric, moneyFormat, numberFormat, recordLabel, StatusPill, type RefRows } from "./format";
-import { RecordForm } from "./RecordForm";
+import { RecordForm, RecordView } from "./RecordForm";
 
 export interface SectionConfig {
   entity: EntityKey;
   columns: string[];
   totals?: string[];
   suggestions?: Record<string, string[]>;
+  stats?: (rows: EntityRecord[]) => SectionStat[];
+}
+
+export interface SectionStat {
+  label: string;
+  value: string;
+  icon: LucideIcon;
+  tone?: "red" | "green" | "amber";
+  status?: string;
 }
 
 interface CachedSection {
@@ -20,22 +29,26 @@ interface CachedSection {
   refs: RefRows;
 }
 
-export function EntitySection({ config, projectId, editing, onEdit }: {
+export function EntitySection({ config, projectId, editing, onEdit, canEdit = true, canDelete = true }: {
   config: SectionConfig;
   projectId: string;
   editing: EntityRecord | "new" | null;
   onEdit: (record: EntityRecord | "new" | null) => void;
+  canEdit?: boolean;
+  canDelete?: boolean;
 }) {
   const entityKey = config.entity;
   const definition: EntityDefinition = ENTITIES[entityKey];
   const api = useMemo(() => entityApi(entityKey), [entityKey]);
   const [initial] = useState(() => cache.get<CachedSection>(`entity:${entityKey}:${projectId}:|`));
   const [rows, setRows] = useState<EntityRecord[]>(initial?.rows ?? []);
+  const [allRows, setAllRows] = useState<EntityRecord[]>(initial?.rows ?? []);
   const [refs, setRefs] = useState<RefRows>(initial?.refs ?? {});
   const [loading, setLoading] = useState(!initial);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  const [viewing, setViewing] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState("");
   const [nextCursor, setNextCursor] = useState<string | null>(initial?.nextCursor ?? null);
 
@@ -51,6 +64,7 @@ export function EntitySection({ config, projectId, editing, onEdit }: {
     const cached = cache.get<CachedSection>(cacheKey);
     if (cached) {
       setRows(cached.rows);
+      if (!search && !statusFilter) setAllRows(cached.rows);
       setNextCursor(cached.nextCursor);
       setRefs(cached.refs);
       setLoading(false);
@@ -65,6 +79,7 @@ export function EntitySection({ config, projectId, editing, onEdit }: {
           if (cancelled) return;
           const nextRefs = Object.fromEntries(refKeys.map((key, index) => [key, refData[index].items]));
           setRows(data.items);
+          if (!search && !statusFilter) setAllRows(data.items);
           setNextCursor(data.next_cursor);
           setRefs(nextRefs);
           setError(null);
@@ -77,6 +92,7 @@ export function EntitySection({ config, projectId, editing, onEdit }: {
   }, [api, projectId, refKeys, search, statusFilter, cacheKey]);
 
   function changeRows(update: (current: EntityRecord[]) => EntityRecord[]) {
+    setAllRows(update);
     setRows((current) => {
       const next = update(current);
       cache.dropPrefix(cachePrefix);
@@ -111,56 +127,69 @@ export function EntitySection({ config, projectId, editing, onEdit }: {
   }
 
   async function remove(row: EntityRecord) {
-    if (!window.confirm(`Delete "${recordLabel(entityKey, row, refs)}"?`)) return;
-    try {
-      await api.remove(projectId, row.id);
-      changeRows((current) => current.filter((item) => item.id !== row.id));
-      setError(null);
-    } catch (reason) { setError((reason as Error).message); }
+    if (!window.confirm(`Delete "${recordLabel(entityKey, row, refs)}"? This cannot be undone.`)) return;
+    await api.remove(projectId, row.id);
+    changeRows((current) => current.filter((item) => item.id !== row.id));
+    setError(null);
+    onEdit(null);
   }
 
+  if (editing) return <RecordForm definition={definition} record={editing === "new" ? null : editing} refs={refs} suggestions={config.suggestions}
+    onCancel={() => onEdit(null)} onSave={save} onDelete={editing !== "new" && canDelete ? () => remove(editing) : undefined} />;
+
+  const viewed = viewing ? rows.find((row) => row.id === viewing) : undefined;
+  if (viewed) return <RecordView definition={definition} record={viewed} refs={refs} title={recordLabel(entityKey, viewed, refs)} onBack={() => setViewing(null)}
+    onEdit={canEdit ? () => { onEdit(viewed); window.scrollTo({ top: 0 }); } : undefined} onDelete={canDelete && canEdit ? () => void remove(viewed) : undefined} />;
+
+  const open = (row: EntityRecord) => { setViewing(row.id); window.scrollTo({ top: 0 }); };
+  const edit = (row: EntityRecord) => { onEdit(row); window.scrollTo({ top: 0 }); };
+  const statusCount = (value: string) => rows.filter((row) => row.status === value).length;
+
   return <>
-    {error && <div role="alert" className="rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">{error}</div>}
-    <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
-      <MetricCompact label={`Total ${definition.title.toLowerCase()}`} value={`${rows.length}`} icon={Database} />
+    <Notice error={error} onClose={() => setError(null)} />
+    {config.stats ? <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      {config.stats(allRows).map((stat) => <MetricCompact key={stat.label} label={stat.label} value={stat.value} icon={stat.icon} tone={stat.tone}
+        onClick={stat.status !== undefined ? () => setStatusFilter(statusFilter === stat.status ? "" : stat.status!) : undefined} />)}
+    </div> : totalFields.length > 0 && <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       {totalFields.map((field) => <MetricCompact key={field.key} label={`Total ${field.label.toLowerCase()}`}
         value={(field.type === "money" ? moneyFormat : numberFormat).format(rows.reduce((sum, row) => sum + Number(row[field.key] ?? 0), 0))} icon={Database} />)}
-    </div>
+    </div>}
     <Panel title={definition.title} icon={Database}>
-      <div className="flex flex-wrap items-center gap-2 p-3">
+      <div className="grid gap-3 p-4">
         <SearchToolbar value={search} onChange={setSearch} placeholder={`Search ${definition.title.toLowerCase()}`} />
-        <select aria-label="Filter by status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} className="h-9 rounded border border-slate-200 bg-white px-2 text-sm text-slate-600">
-          <option value="">All statuses</option>
-          {definition.statuses.map((status) => <option key={status.value} value={status.value}>{status.value} ({rows.filter((row) => row.status === status.value).length})</option>)}
-        </select>
+        <FilterChips value={statusFilter} onChange={setStatusFilter} options={[{ value: "", label: "All" }, ...definition.statuses.map((status) => ({ value: status.value, label: status.value, count: statusFilter ? undefined : statusCount(status.value) }))]} />
       </div>
-      {loading ? <p className="p-8 text-center text-xs text-slate-500">Loading records…</p> : <div className="overflow-x-auto">
-        <table className="w-full min-w-[760px] border-collapse text-left">
+      {loading ? <Empty>Loading…</Empty> : rows.length === 0 ? <Empty>{search || statusFilter ? "Nothing matches this view." : `No ${definition.title.toLowerCase()} yet.`}</Empty> : <>
+        <ul className="divide-y divide-slate-100 border-t border-slate-100 md:hidden">{pageRows.map((row) => {
+          const label = recordLabel(entityKey, row, refs);
+          const secondary = definition.secondaryKey ? row[definition.secondaryKey] : null;
+          return <li key={row.id}><button type="button" onClick={() => open(row)} className="grid w-full gap-2 px-4 py-4 text-left hover:bg-slate-50">
+            <span className="flex items-start justify-between gap-3"><strong className="min-w-0 text-base text-slate-900">{label}</strong><StatusPill definition={definition} status={row.status} /></span>
+            {secondary && <span className="line-clamp-2 text-sm text-slate-600">{secondary}</span>}
+            <span className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600">{columns.filter((field) => row[field.key] != null && row[field.key] !== "").map((field) => <span key={field.key}>{field.label}: <strong className="font-semibold text-slate-800">{formatValue(field, row[field.key], refs)}</strong></span>)}</span>
+          </button></li>;
+        })}</ul>
+        <div className="hidden overflow-x-auto md:block"><table className="w-full min-w-[760px] border-collapse text-left">
           <thead><tr>
-            <th className="bg-slate-50 px-3 py-2 text-xs font-bold uppercase tracking-wide text-slate-500">{fieldOf(entityKey, definition.labelKey).label}</th>
-            {columns.map((field) => <th key={field.key} className={`whitespace-nowrap bg-slate-50 px-3 py-2 text-xs font-bold uppercase tracking-wide text-slate-500 ${isNumeric(field) ? "text-right" : ""}`}>{field.label}</th>)}
-            <th className="bg-slate-50 px-3 py-2 text-xs font-bold uppercase tracking-wide text-slate-500">Status</th>
-            <th className="bg-slate-50" />
+            <th className={thClass}>{fieldOf(entityKey, definition.labelKey).label}</th>
+            {columns.map((field) => <th key={field.key} className={`${thClass} ${isNumeric(field) ? "text-right" : ""}`}>{field.label}</th>)}
+            <th className={thClass}>Status</th>
+            <th className={`${thClass} text-right`}>Actions</th>
           </tr></thead>
           <tbody>{pageRows.map((row) => {
             const label = recordLabel(entityKey, row, refs);
             const secondary = definition.secondaryKey ? row[definition.secondaryKey] : null;
-            return <tr key={row.id} className="border-t border-slate-100 hover:bg-slate-50">
-              <td className="min-w-52 px-3 py-2 text-sm"><strong className="block text-slate-800">{label}</strong>{secondary && <span className="mt-0.5 block text-xs text-slate-500">{secondary}</span>}</td>
-              {columns.map((field) => <td key={field.key} className={`whitespace-nowrap px-3 py-2 text-sm text-slate-600 ${isNumeric(field) ? "text-right" : ""}`}>{formatValue(field, row[field.key], refs)}</td>)}
-              <td className="px-3 py-2"><StatusPill definition={definition} status={row.status} /></td>
-              <td className="whitespace-nowrap px-2 py-1.5 text-right">
-                <button type="button" aria-label={`Edit ${label}`} onClick={() => onEdit(row)} className="inline-grid size-8 place-items-center rounded text-slate-500 hover:bg-slate-100 hover:text-blue-700"><Pencil size={15} /></button>
-                <button type="button" aria-label={`Delete ${label}`} onClick={() => void remove(row)} className="inline-grid size-8 place-items-center rounded text-red-600 hover:bg-red-50"><Trash2 size={15} /></button>
-              </td>
+            return <tr key={row.id} onClick={() => open(row)} className="cursor-pointer border-t border-slate-100 hover:bg-slate-50">
+              <td className={`${tdClass} min-w-52`}><strong className="block text-slate-900">{label}</strong>{secondary && <span className="mt-0.5 line-clamp-1 block text-xs text-slate-600">{secondary}</span>}</td>
+              {columns.map((field) => <td key={field.key} className={`${tdClass} whitespace-nowrap ${isNumeric(field) ? "text-right" : ""}`}>{formatValue(field, row[field.key], refs)}</td>)}
+              <td className={tdClass}><StatusPill definition={definition} status={row.status} /></td>
+              <td className={tdClass}><RowActions onView={() => open(row)} onEdit={canEdit ? () => edit(row) : undefined} /></td>
             </tr>;
           })}</tbody>
-        </table>
-        {rows.length === 0 && <p className="p-8 text-center text-xs text-slate-500">No records match this view.</p>}
-      </div>}
+        </table></div>
+      </>}
       {!loading && <Pagination {...paging} />}
-      {!loading && nextCursor && <div className="flex justify-center border-t border-slate-100 p-3"><button type="button" disabled={loadingMore} onClick={() => void loadMore()} className="rounded border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">{loadingMore ? "Loading…" : "Load more"}</button></div>}
+      {!loading && nextCursor && <div className="flex justify-center border-t border-slate-100 p-3"><button type="button" disabled={loadingMore} onClick={() => void loadMore()} className={secondaryButtonClass}>{loadingMore ? "Loading…" : "Show more"}</button></div>}
     </Panel>
-    {editing && <RecordForm definition={definition} record={editing === "new" ? null : editing} refs={refs} suggestions={config.suggestions} onCancel={() => onEdit(null)} onSave={save} />}
   </>;
 }

@@ -19,11 +19,11 @@ export const PROJECTS_ENTITIES = {
   schedule_activities: {
     service: "projects", title: "Schedule activities", recordLabel: "activity", path: "schedule-activities", table: "schedule_activities", model: "scheduleActivity",
     labelKey: "title", secondaryKey: "description", dateOrder: ["start_date", "finish_date"],
-    statuses: [status("Not started", "slate"), status("In progress", "amber"), status("Complete", "green"), status("Delayed", "red")],
+    statuses: [status("Not started", "slate"), status("In progress", "amber"), status("On hold", "red"), status("Completed", "green"), status("Cancelled", "slate")],
     fields: [
       { key: "title", label: "Activity", type: "text", required: true },
       { key: "description", label: "Notes", type: "longtext" },
-      { key: "wbs_package_id", label: "Work package (old list)", type: "ref", ref: "wbs_packages" },
+      { key: "wbs_package_id", label: "Old work package", type: "ref", ref: "wbs_packages" },
       { key: "wbs_node_id", label: "WBS item", type: "text" },
       { key: "start_date", label: "Start", type: "date", required: true },
       { key: "finish_date", label: "Finish", type: "date", required: true },

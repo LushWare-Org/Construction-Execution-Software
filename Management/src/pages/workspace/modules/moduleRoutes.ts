@@ -20,6 +20,26 @@ export const moduleRoutes: Record<ModuleName, string> = {
   "Help & Support": "/help-support"
 };
 
+export const moduleTitles: Record<ModuleName, string> = {
+  Dashboard: "My work today",
+  Projects: "Projects",
+  "Company & Project Setup": "Company setup",
+  "WBS & Work Packages": "Work breakdown",
+  "Planning & Schedule": "Schedule",
+  "Work Orders": "Work orders",
+  "Daily Logs": "Daily reports",
+  "Materials & Procurement": "Materials",
+  Workforce: "Labour & timesheets",
+  Equipment: "Equipment",
+  "Cost Control": "Costs & budget",
+  "Quality & Inspections": "Inspections",
+  "Site Coordination": "Site issues",
+  "Progress & Performance": "Progress",
+  Reports: "Reports",
+  Settings: "Settings",
+  "Help & Support": "Help"
+};
+
 const moduleByRoute = new Map(
   (Object.entries(moduleRoutes) as [ModuleName, string][]).map(([module, route]) => [route, module])
 );

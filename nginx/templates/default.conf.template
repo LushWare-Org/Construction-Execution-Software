@@ -76,6 +76,15 @@ server {
     proxy_set_header X-Request-Id      $request_id;
   }
 
+  location = /api/public/jobs/material-alerts {
+    proxy_pass http://resources_service/public/jobs/material-alerts;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Request-Id $request_id;
+  }
+
   location = /api/public/branding {
     proxy_pass http://platform_service/public/branding;
     proxy_set_header Host $host;

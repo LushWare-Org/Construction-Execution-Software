@@ -1,0 +1,150 @@
+.cems-gantt .wx-willow-theme {
+  height: 100%;
+  --wx-font-family: inherit;
+  --wx-color-primary: #173b63;
+  --wx-gantt-task-color: #93c5fd;
+  --wx-gantt-task-fill-color: #2563eb;
+  --wx-gantt-task-border-color: #1d4ed8;
+  --wx-gantt-summary-color: #cbd5e1;
+  --wx-gantt-summary-fill-color: #475569;
+  --wx-gantt-summary-border-color: #334155;
+  --wx-gantt-milestone-color: #173b63;
+  --wx-gantt-link-color: #94a3b8;
+  --wx-gantt-link-color-hovered: #475569;
+  --wx-gantt-marker-color: #f59e0b;
+  --wx-gantt-holiday-background: #f1f5f9;
+}
+
+.cems-gantt .wx-bar.act-done {
+  --wx-gantt-task-color: #a7f3d0;
+  --wx-gantt-task-fill-color: #059669;
+  --wx-gantt-task-border-color: #047857;
+}
+
+.cems-gantt .wx-bar.act-critical {
+  --wx-gantt-task-color: #fecaca;
+  --wx-gantt-task-fill-color: #dc2626;
+  --wx-gantt-task-border-color: #b91c1c;
+}
+
+.cems-gantt .wx-bar.act-cancelled {
+  --wx-gantt-task-color: #e2e8f0;
+  --wx-gantt-task-fill-color: #94a3b8;
+  opacity: 0.6;
+}
+
+.cems-gantt .cems-today-line {
+  position: absolute;
+  top: 0;
+  z-index: 4;
+  width: 2px;
+  margin-left: -1px;
+  background: #f59e0b;
+  pointer-events: none;
+}
+
+.cems-gantt .cems-now-head {
+  background: #fef3c7;
+  color: #92400e;
+  font-weight: 700;
+}
+
+.cems-gantt .wx-bar.act-blocked {
+  --wx-gantt-task-color: #fef3c7;
+  --wx-gantt-task-fill-color: #d97706;
+  background-image: repeating-linear-gradient(135deg, rgb(245 158 11 / 0.45) 0 4px, transparent 4px 8px);
+  box-shadow: inset 0 0 0 1px #f59e0b;
+}
+
+.cems-gantt .wx-bar .cems-bar-label {
+  position: absolute;
+  top: 50%;
+  left: calc(100% + 6px);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transform: translateY(-50%);
+  padding: 2px 4px;
+  border-radius: 3px;
+  background: rgb(255 255 255 / 0.9);
+  color: #334155;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.cems-gantt .wx-milestone .cems-bar-label {
+  left: calc(100% + 10px);
+}
+
+.cems-gantt.cems-with-base .wx-bar:not(.wx-milestone) {
+  height: 24px !important;
+  margin-top: 4px;
+  line-height: 24px;
+}
+
+.cems-gantt .cems-base-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.cems-gantt .cems-base-bar {
+  position: absolute;
+  height: 4px;
+  min-width: 4px;
+  border-radius: 2px;
+  background: #94a3b8;
+}
+
+.cems-gantt .cems-base-milestone {
+  width: 8px;
+  height: 8px;
+  margin: -2px 0 0 -4px;
+  border-radius: 1px;
+  transform: rotate(45deg);
+}
+
+.cems-gantt .cems-ghost-bar {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px dashed #2563eb;
+  border-radius: 4px;
+  background: rgb(37 99 235 / 0.08);
+}
+
+.cems-gantt .cems-ghost-milestone {
+  border-radius: 2px;
+  transform: rotate(45deg) scale(0.75);
+}
+
+.cems-gantt .wx-progress-marker,
+.cems-gantt .wx-delete-link {
+  display: none !important;
+}
+
+.cems-gantt.cems-editable .wx-bar:not(.wx-summary):not(.act-done):not(.act-cancelled) {
+  cursor: grab;
+}
+
+.cems-gantt .cems-cell {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.cems-gantt .cems-cell > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cems-gantt .cems-cell-package {
+  color: #173b63;
+  font-weight: 700;
+}

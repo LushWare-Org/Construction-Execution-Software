@@ -1,21 +1,7 @@
 import { z } from "zod";
-import { documentCommandPermission, nextDocumentStatus, notify, Prisma, usersWithPermission, type Service } from "@cems/shared";
+import { documentCommandPermission, loadMaterialPlan, nextDocumentStatus, notify, Prisma, usersWithPermission, type Service } from "@cems/shared";
 import PDFDocument from "pdfkit";
 import ExcelJS from "exceljs";
-
-const onOrderSql = (projectId: string) => Prisma.sql`on_order as (
-  select line.material_id, sum(greatest(line.qty - coalesce(received.qty, 0), 0)) as qty
-  from public.purchase_order_lines line
-  join public.purchase_orders po on po.id = line.purchase_order_id
-  left join (
-    select receipt_line.purchase_order_line_id, sum(receipt_line.qty_received) as qty
-    from public.goods_receipt_lines receipt_line
-    join public.goods_receipts receipt on receipt.id = receipt_line.receipt_id and receipt.status = 'Posted'
-    group by receipt_line.purchase_order_line_id
-  ) received on received.purchase_order_line_id = line.id
-  where line.project_id = ${projectId}::uuid and line.material_id is not null and po.status in ('Ordered', 'In transit')
-  group by line.material_id
-)`;
 
 const projectParamsSchema = z.object({ projectId: z.uuid() });
 const idParamsSchema = z.object({ projectId: z.uuid(), id: z.uuid() });
@@ -475,33 +461,10 @@ export function registerProcurementRoutes(service: Service) {
     return { id: params.data.poId, status: "Ordered" };
   });
 
-  app.get("/projects/:projectId/material-requirements/shortage", async (request, reply) => {
+  app.get("/projects/:projectId/material-requirements/plan", async (request, reply) => {
     const context = await projectContext(request, reply, "material_requirements.view");
     if (!context) return;
-    return db.$queryRaw(Prisma.sql`
-      with required as (
-        select mr.project_id, mr.material_id, sum(mr.qty) as required_qty, min(mr.need_by) as need_by
-        from public.material_requirements mr
-        where mr.project_id = ${context.projectId}::uuid
-        group by mr.project_id, mr.material_id
-      ), on_hand as (
-        select material_id, sum(qty) as qty
-        from public.stock_balances
-        where project_id = ${context.projectId}::uuid
-        group by material_id
-      ), ${onOrderSql(context.projectId)}
-      select required.material_id, material.code, material.name,
-        required.required_qty::text as required_qty,
-        coalesce(on_hand.qty, 0)::text as on_hand_qty,
-        coalesce(on_order.qty, 0)::text as on_order_qty,
-        required.need_by,
-        greatest(required.required_qty - coalesce(on_hand.qty, 0) - coalesce(on_order.qty, 0), 0)::text as shortage_qty
-      from required
-      join public.materials material on material.id = required.material_id
-      left join on_hand on on_hand.material_id = required.material_id
-      left join on_order on on_order.material_id = required.material_id
-      order by required.need_by nulls last, material.code
-    `);
+    return loadMaterialPlan(db, context.projectId);
   });
 
   app.get("/projects/:projectId/legacy-stock-mismatches", async (request, reply) => {

@@ -24,6 +24,7 @@ const mailTransport = smtpConfigured ? nodemailer.createTransport({
   secure: process.env.SMTP_SECURE === "true",
   auth: { user: process.env.SMTP_USER!, pass: process.env.SMTP_PASS! }
 }) : null;
+const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);
 
 const companySettingsSelect = {
   singleton: true,
@@ -151,7 +152,7 @@ app.put("/admin/numbering/:key", async (request, reply) => {
 
 const attachmentSignSchema = z.object({
   project_id: z.uuid(),
-  entity_type: z.enum(["daily_log", "work_order", "inspection", "issue"]),
+  entity_type: z.enum(["daily_log", "work_order", "inspection", "issue", "wbs_node"]),
   entity_id: z.uuid()
 });
 const attachmentConfirmSchema = attachmentSignSchema.extend({
@@ -261,7 +262,7 @@ app.post("/notifications/create", async (request, reply) => {
         to: users[0].email,
         subject: parsed.data.title,
         text: parsed.data.message ?? parsed.data.title,
-        html: `<p>${parsed.data.message ?? parsed.data.title}</p>`
+        html: `<p>${escapeHtml(parsed.data.message ?? parsed.data.title).replaceAll("\n", "<br>")}</p>`
       });
       await db.$executeRaw(Prisma.sql`update public.notifications set email_sent_at = now() where id = ${notification.id}::uuid`);
     }

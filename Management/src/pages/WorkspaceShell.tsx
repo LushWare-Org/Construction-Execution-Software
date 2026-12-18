@@ -5,9 +5,9 @@ import { api, type Project, type ProjectAccess, type ProjectSummary, type Public
 import { Dashboard } from "./workspace/Dashboard";
 import { WorkspaceRoute } from "./workspace/modules/routes";
 import type { Can, ModuleName, ModulePageProps, OrderCommand, OrderStatus, WorkOrder } from "./workspace/modules/types";
-import { Dialog, inputClass, labelClass, remember } from "./workspace/modules/components";
+import { Dialog, Req, inputClass, labelClass, remember } from "./workspace/modules/components";
 import { WorkOrderDialog } from "./workspace/modules/WorkOrderDialog";
-import { moduleFromPath, moduleRoutes } from "./workspace/modules/moduleRoutes";
+import { moduleFromPath, moduleRoutes, moduleTitles } from "./workspace/modules/moduleRoutes";
 import { Sidebar, visibleModule } from "./Sidebar";
 import { Navbar } from "./Navbar";
 
@@ -27,6 +27,7 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState("");
   const [activeModule, setActiveModule] = useState<ModuleName>("Dashboard");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => { try { return localStorage.getItem("cems.sidebarCollapsed") === "1"; } catch { return false; } });
   const [orders, setOrders] = useState<WorkOrder[]>([]);
   const [summary, setSummary] = useState<ProjectSummary | null>(null);
   const [access, setAccess] = useState<ProjectAccess | null>(null);
@@ -54,6 +55,7 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
   }, []);
 
   function navigateModule(module: ModuleName) {
+    setOrderDialog(null);
     setActiveModule(module);
     setSearch("");
     setStatusFilter("All statuses");
@@ -98,9 +100,8 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
   const selectedProject = projects.find((project) => project.id === selectedProjectId);
   const projectLabel = selectedProject?.name ?? "No project selected";
   const visibleOrders = useMemo(() => orders.filter((order) => {
-    const matchesText = `${order.code} ${order.activity} ${order.location} ${order.crew}`.toLowerCase().includes(search.toLowerCase());
-    return matchesText && (statusFilter === "All statuses" || order.status === statusFilter);
-  }), [orders, search, statusFilter]);
+    return `${order.code} ${order.activity} ${order.location} ${order.crew}`.toLowerCase().includes(search.toLowerCase());
+  }), [orders, search]);
 
   const permissions = useMemo(() => new Set(access?.permissions ?? []), [access]);
   const can: Can = useCallback((permission: string) => !selectedProjectId || !access ? false : permissions.has(permission), [access, permissions, selectedProjectId]);
@@ -142,6 +143,7 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
   function openCreateOrder() {
     if (!selectedProjectId) { setApiError("Select or create a project before creating a work order."); return; }
     setOrderDialog({});
+    window.scrollTo({ top: 0 });
   }
 
   function savedOrder(order: ApiWorkOrder, created: boolean) {
@@ -174,7 +176,7 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
     statusFilter, onStatusFilter: setStatusFilter,
     onQuantity: updateOrderQuantity, onCommand: commandOrder,
     onCreateProject: () => setShowProjectForm(true), onCreateOrder: openCreateOrder,
-    onEditOrder: (order) => order.raw && setOrderDialog({ order: order.raw }),
+    onEditOrder: (order) => { if (order.raw) { setOrderDialog({ order: order.raw }); window.scrollTo({ top: 0 }); } },
     onSelectProject: (projectId) => void selectProject(projectId),
     onUpdateProject: updateProject,
     onNavigate: navigateModule,
@@ -185,7 +187,7 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
 
   const allowed = activeModule === "Settings" || activeModule === "Help & Support" || visibleModule(activeModule, can, Boolean(access));
 
-  return <div className="min-h-screen bg-slate-100 text-slate-800 md:grid md:grid-cols-[240px_minmax(0,1fr)]">
+  return <div className={`min-h-screen bg-[#f5f6f8] text-slate-800 md:grid md:transition-[grid-template-columns] md:duration-200 ${sidebarCollapsed ? "md:grid-cols-[60px_minmax(0,1fr)]" : "md:grid-cols-[224px_minmax(0,1fr)]"}`}>
     <Sidebar
       branding={branding}
       activeModule={activeModule}
@@ -197,6 +199,8 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
       summary={summary}
       onSelectModule={(module) => navigateModule(module)}
       onSignOut={onSignOut}
+      collapsed={sidebarCollapsed}
+      onToggle={() => setSidebarCollapsed((current) => { const next = !current; try { localStorage.setItem("cems.sidebarCollapsed", next ? "1" : "0"); } catch { return next; } return next; })}
     />
     <div className="min-w-0">
       <Navbar
@@ -213,15 +217,16 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
         onOpenAccountSettings={() => { remember("tab.settings", "Project configuration"); setSettingsTab("Project configuration"); setSettingsRequest((count) => count + 1); navigateModule("Settings"); }}
         onSignOut={onSignOut}
       />
-      <main className="mx-auto max-w-[1700px] px-3 py-4 sm:px-5 lg:px-6">
-        {(apiError || notice) && <div role="status" className={`mb-3 flex items-center justify-between gap-3 rounded border px-3 py-2 text-xs ${apiError ? "border-red-200 bg-red-50 text-red-800" : "border-emerald-200 bg-emerald-50 text-emerald-800"}`}>{apiError ?? notice}<button aria-label="Dismiss" onClick={() => { setApiError(null); setNotice(""); }}><X size={15} /></button></div>}
-        {!allowed
-          ? <div className="rounded-md border border-amber-200 bg-amber-50 p-6 text-sm text-amber-900">Your role on this project ({access?.role_name ?? access?.role ?? "none"}) does not include {activeModule}. Ask the project manager to change your role under Settings → Project team.</div>
+      <main id="workspace-main" className="mx-auto max-w-[1700px] px-3 py-4 sm:px-5 lg:px-6">
+        {(apiError || notice) && <div role="status" className={`mb-4 flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${apiError ? "border-red-200 bg-red-50 text-red-800" : "border-emerald-200 bg-emerald-50 text-emerald-800"}`}>{apiError ?? notice}<button type="button" aria-label="Dismiss" className="grid size-9 shrink-0 place-items-center rounded-lg hover:bg-black/5" onClick={() => { setApiError(null); setNotice(""); }}><X size={18} /></button></div>}
+        {orderDialog && selectedProjectId
+          ? <WorkOrderDialog key={orderDialog.order?.id ?? "new"} projectId={selectedProjectId} order={orderDialog.order} onClose={() => setOrderDialog(null)} onSaved={savedOrder} />
+          : !allowed
+          ? <div className="rounded-xl border border-amber-200 bg-amber-50 p-6 text-sm text-amber-900">Your role on this project ({access?.role_name ?? access?.role ?? "none"}) does not include {moduleTitles[activeModule]}. Ask the project manager to change your role under Settings → Project team.</div>
           : activeModule === "Dashboard" ? <Dashboard {...pageProps} /> : <WorkspaceRoute module={activeModule} {...pageProps} />}
       </main>
     </div>
-    {showProjectForm && <Dialog title="Create a project" onClose={() => setShowProjectForm(false)} onSubmit={createProject} submitLabel="Create"><label className={labelClass}>Project name<input autoFocus required value={projectName} onChange={(event) => setProjectName(event.target.value)} placeholder="e.g. North district utilities" className={inputClass} /></label></Dialog>}
-    {orderDialog && selectedProjectId && <WorkOrderDialog projectId={selectedProjectId} order={orderDialog.order} onClose={() => setOrderDialog(null)} onSaved={savedOrder} />}
-    {loading && <div className="fixed bottom-3 right-3 rounded border border-slate-200 bg-white px-3 py-2 text-[10px] text-slate-600 shadow">Loading project data…</div>}
+    {showProjectForm && <Dialog title="Create a project" onClose={() => setShowProjectForm(false)} onSubmit={createProject} submitLabel="Create"><label className={labelClass}><span>Project name<Req /></span><input autoFocus required value={projectName} onChange={(event) => setProjectName(event.target.value)} placeholder="e.g. North district utilities" className={inputClass} /></label></Dialog>}
+    {loading && <div className="fixed bottom-3 right-3 rounded border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600 shadow">Loading project data…</div>}
   </div>;
 }

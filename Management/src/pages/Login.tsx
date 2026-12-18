@@ -27,7 +27,7 @@ export function Login({ branding, onLogin }: { branding: PublicBranding; onLogin
   return (
     <main className="grid min-h-screen place-items-center bg-slate-100 px-4 py-8">
       <form className="grid w-full max-w-sm gap-4 rounded-lg border border-slate-200 bg-white p-8 shadow-xl shadow-slate-900/5" onSubmit={handleSubmit}>
-        <div className="mb-1 flex items-center gap-3"><span className="grid size-11 place-items-center overflow-hidden rounded-md bg-[#173b63] text-white">{branding.logo_url ? <img src={branding.logo_url} alt="" className="size-full object-contain" /> : <span className="text-lg font-extrabold">{branding.name.slice(0, 1).toUpperCase()}</span>}</span><div><h1 className="font-display text-2xl font-extrabold text-[#173b63]">{branding.name}</h1><p className="mt-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">Construction Execution</p></div></div>
+        <div className="mb-1 flex items-center gap-3"><span className="grid size-11 place-items-center overflow-hidden rounded-md bg-[#173b63] text-white">{branding.logo_url ? <img src={branding.logo_url} alt="" className="size-full object-contain" /> : <span className="text-lg font-extrabold">{branding.name.slice(0, 1).toUpperCase()}</span>}</span><div><h1 className="font-display text-2xl font-extrabold text-[#173b63]">{branding.name}</h1><p className="mt-1 text-xs font-semibold text-slate-500">Construction Execution</p></div></div>
         <p className="text-sm text-slate-600">Sign in to your construction operations workspace.</p>
 
         <label className="grid gap-1.5 text-xs font-semibold text-slate-700">

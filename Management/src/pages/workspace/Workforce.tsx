@@ -1,7 +1,7 @@
-import { Fragment, useState } from "react";
-import { ChevronDown, ChevronRight, Download, UsersRound } from "lucide-react";
+import { useState } from "react";
+import { Download, UsersRound } from "lucide-react";
 import { api, type Row } from "../../lib/api";
-import { Empty, Hint, ModuleFrame, Notice, Pagination, Panel, Pill, Select, TabBar, day, labelClass, linkButtonClass, num, secondaryButtonClass, tdClass, text, thClass, useAction, useLoader, usePage } from "./modules/components";
+import { Empty, ModuleFrame, Notice, Pagination, Panel, Pill, RowsTable, Select, TabBar, day, labelClass, num, rowButton, secondaryButtonClass, text, useAction, useLoader, usePage } from "./modules/components";
 import { useRefs } from "./modules/refs";
 import type { ModulePageProps } from "./modules/types";
 
@@ -15,12 +15,10 @@ export function Workforce({ projectLabel, selectedProjectId, can, onRefresh }: M
   const [tab, setTab] = useState(statusTabs[0]);
   const [view, setView] = useState(views[0]);
   const [week, setWeek] = useState("");
-  const [open, setOpen] = useState<string | null>(null);
   const weeks = [...new Set(list.data.map((row) => String(row.week_start).slice(0, 10)))].sort().reverse();
   const shown = list.data.filter((row) => (tab === "All" || row.status === tab) && (!week || String(row.week_start).slice(0, 10) === week));
   const counts = Object.fromEntries(statusTabs.map((status) => [status, status === "All" ? undefined : list.data.filter((row) => row.status === status).length]));
   const totals = shown.reduce<{ regular: number; ot: number }>((sum, row) => ({ regular: sum.regular + Number(row.regular_hours), ot: sum.ot + Number(row.ot_hours) }), { regular: 0, ot: 0 });
-  const { rows: pageRows, ...paging } = usePage(shown, `${tab}|${week}`);
 
   async function command(rows: Row[], name: "submit" | "approve" | "reject" | "reopen") {
     const done = await action.run(async () => {
@@ -33,9 +31,8 @@ export function Workforce({ projectLabel, selectedProjectId, can, onRefresh }: M
   const submittedShown = shown.filter((row) => row.status === "Submitted");
   const draftShown = shown.filter((row) => row.status === "Draft" || row.status === "Rejected");
   const assigned = refs.options("workers", true);
-  const { rows: peopleRows, ...peoplePaging } = usePage(assigned);
 
-  return <ModuleFrame title="Workforce" description="Weekly timesheets from approved daily logs." projectLabel={projectLabel}>
+  return <ModuleFrame title="Labour & timesheets" description="Weekly timesheets built from approved daily reports." projectLabel={projectLabel}>
     <Notice error={action.error ?? list.error} notice={action.notice} onClose={action.clear} />
     {!selectedProjectId ? <Panel title="Timesheets" icon={UsersRound}><Empty>Select a project first.</Empty></Panel> : <>
       <section className="rounded-md border border-slate-200 bg-white"><TabBar tabs={views} active={view} onChange={setView} counts={{ "People on this project": assigned.length }} /></section>
@@ -50,47 +47,30 @@ export function Workforce({ projectLabel, selectedProjectId, can, onRefresh }: M
             <a href={`/api/field/projects/${selectedProjectId}/timesheets/export.csv`} className={secondaryButtonClass}><Download size={14} />Export CSV</a>
           </div>
         </div>
-        {shown.length === 0 ? <Empty>{list.loading ? "Loading…" : "No timesheets yet."}</Empty> : <div className="overflow-x-auto"><table className="w-full min-w-[820px] border-collapse text-left">
-          <thead><tr>{["", "Worker", "Week", "Normal", "Overtime", "Status", "Actions"].map((heading, index) => <th key={index} className={`${thClass} ${index === 3 || index === 4 ? "text-right" : ""}`}>{heading}</th>)}</tr></thead>
-          <tbody>{pageRows.map((row) => {
-            const id = String(row.id);
-            return <Fragment key={id}>
-              <tr className="border-t border-slate-100 hover:bg-slate-50">
-                <td className="w-8 px-2"><button type="button" aria-label="Show days" onClick={() => setOpen(open === id ? null : id)} className="grid size-7 place-items-center rounded text-slate-500 hover:bg-slate-100">{open === id ? <ChevronDown size={15} /> : <ChevronRight size={15} />}</button></td>
-                <td className={tdClass}><strong className="text-slate-800">{text(row.worker_name)}</strong> <small className="text-slate-400">{text(row.employee_no, "")}</small></td>
-                <td className={tdClass}>{day(row.week_start)}</td>
-                <td className={`${tdClass} text-right tabular-nums`}>{num(row.regular_hours)} h</td>
-                <td className={`${tdClass} text-right tabular-nums`}>{num(row.ot_hours)} h</td>
-                <td className={tdClass}><Pill>{text(row.status)}</Pill></td>
-                <td className={tdClass}><div className="flex gap-3">
-                  {(row.status === "Draft" || row.status === "Rejected") && can("timesheets.edit") && <button type="button" disabled={action.busy} className={linkButtonClass} onClick={() => void command([row], "submit")}>Submit</button>}
-                  {row.status === "Submitted" && can("timesheets.approve") && <>
-                    <button type="button" disabled={action.busy} className="text-xs font-bold text-emerald-700" onClick={() => void command([row], "approve")}>Approve</button>
-                    <button type="button" disabled={action.busy} className="text-xs font-bold text-red-600" onClick={() => void command([row], "reject")}>Send back</button>
-                  </>}
-                  {row.status === "Approved" && can("timesheets.approve") && <button type="button" disabled={action.busy} className="text-xs font-bold text-slate-600" onClick={() => void command([row], "reopen")}>Reopen</button>}
-                </div></td>
-              </tr>
-              {open === id && <tr className="bg-slate-50/70"><td colSpan={7} className="px-6 py-3"><TimesheetLines projectId={selectedProjectId} id={id} /></td></tr>}
-            </Fragment>;
-          })}</tbody>
-        </table></div>}
-        <Pagination {...paging} />
+        <RowsTable rows={shown} empty={list.loading ? "Loading…" : "No timesheets yet."} expandLabel="Days" title={(row) => `${text(row.worker_name)} · week of ${day(row.week_start)}`}
+          expand={(row) => <TimesheetLines projectId={selectedProjectId} id={String(row.id)} />}
+          columns={[
+            { label: "Worker", render: (row) => <><strong className="text-slate-800">{text(row.worker_name)}</strong> <small className="text-slate-500">{text(row.employee_no, "")}</small></> },
+            { label: "Week", render: (row) => day(row.week_start) },
+            { label: "Normal", right: true, render: (row) => `${num(row.regular_hours)} h` },
+            { label: "Overtime", right: true, render: (row) => `${num(row.ot_hours)} h` },
+            { label: "Status", render: (row) => <Pill>{text(row.status)}</Pill> }
+          ]}
+          actions={(row) => <>
+            {(row.status === "Draft" || row.status === "Rejected") && can("timesheets.edit") && <button type="button" disabled={action.busy} className={rowButton()} onClick={() => void command([row], "submit")}>Submit</button>}
+            {row.status === "Submitted" && can("timesheets.approve") && <>
+              <button type="button" disabled={action.busy} className={rowButton("green")} onClick={() => void command([row], "approve")}>Approve</button>
+              <button type="button" disabled={action.busy} className={rowButton("red")} onClick={() => void command([row], "reject")}>Send back</button>
+            </>}
+            {row.status === "Approved" && can("timesheets.approve") && <button type="button" disabled={action.busy} className={rowButton("slate")} onClick={() => void command([row], "reopen")}>Reopen</button>}
+          </>} />
       </Panel>}
       {view === "People on this project" && <Panel title={`People on this project (${assigned.length})`} icon={UsersRound}>
-        <div className="px-3 pt-3"><Hint>Only these workers can be put on this project's daily logs. Add or remove people under Company &amp; Project Setup → Assigned to this project.</Hint></div>
-        {assigned.length === 0 ? <Empty>No workers assigned yet.</Empty> : <div className="overflow-x-auto"><table className="w-full min-w-[560px] text-left">
-          <thead><tr>{["Worker", "Trade", "Employment"].map((heading) => <th key={heading} className={thClass}>{heading}</th>)}</tr></thead>
-          <tbody>{peopleRows.map((worker) => {
-            const record = refs.find("workers", worker.value);
-            return <tr key={worker.value} className="border-t border-slate-100">
-              <td className={tdClass}>{worker.label}</td>
-              <td className={tdClass}>{record?.trade_id ? refs.label("trades", record.trade_id) : "—"}</td>
-              <td className={tdClass}>{text(record?.employment_type)}</td>
-            </tr>;
-          })}</tbody>
-        </table></div>}
-        <Pagination {...peoplePaging} />
+        <RowsTable rows={assigned} empty="No workers assigned yet." title={(worker) => worker.label} columns={[
+          { label: "Worker", render: (worker) => worker.label },
+          { label: "Trade", render: (worker) => { const record = refs.find("workers", worker.value); return record?.trade_id ? refs.label("trades", record.trade_id) : "—"; } },
+          { label: "Employment", render: (worker) => text(refs.find("workers", worker.value)?.employment_type) }
+        ]} />
       </Panel>}
     </>}
   </ModuleFrame>;
@@ -101,7 +81,7 @@ function TimesheetLines({ projectId, id }: { projectId: string; id: string }) {
   const { rows, ...paging } = usePage(lines.data);
   if (lines.loading) return <p className="text-xs text-slate-500">Loading days…</p>;
   if (lines.error) return <p className="text-xs text-red-700">{lines.error}</p>;
-  return <><table className="w-full text-left"><thead><tr>{["Day", "Normal", "Overtime", "Cost code", "From daily log"].map((heading) => <th key={heading} className="px-2 py-1 text-[10px] font-bold uppercase text-slate-500">{heading}</th>)}</tr></thead>
+  return <><table className="w-full text-left"><thead><tr>{["Day", "Normal", "Overtime", "Cost code", "From daily log"].map((heading) => <th key={heading} className="px-3 py-2 text-xs font-semibold text-slate-600">{heading}</th>)}</tr></thead>
     <tbody>{rows.map((line) => <tr key={String(line.id)} className="border-t border-slate-200/70 text-xs text-slate-700">
       <td className="px-2 py-1">{day(line.log_date)}</td><td className="px-2 py-1">{num(line.regular_hours)} h</td><td className="px-2 py-1">{num(line.ot_hours)} h</td>
       <td className="px-2 py-1">{text(line.cost_code)}</td><td className="px-2 py-1">{text(line.daily_log_summary, "Daily log")}</td>

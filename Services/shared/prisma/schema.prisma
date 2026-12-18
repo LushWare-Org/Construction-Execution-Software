@@ -207,6 +207,10 @@ model ProjectSettings {
   timezone   String   @default("UTC")
   currency   String   @default("USD")
   notes      String   @default("")
+  wbs_max_depth Int   @default(5)
+  work_days  Int[]    @default([1, 2, 3, 4, 5, 6]) @db.SmallInt
+  progress_method String @default("duration")
+  material_buffer_days Int @default(3) @db.SmallInt
   updated_by String   @db.Uuid
   created_at DateTime @default(now()) @db.Timestamptz(6)
   updated_at DateTime @default(now()) @db.Timestamptz(6)
@@ -348,6 +352,11 @@ model WbsNode {
   planned_start       DateTime? @db.Date
   planned_finish      DateTime? @db.Date
   status              String    @default("Not started")
+  description         String    @default("")
+  responsible_department String?
+  priority            String    @default("Normal")
+  remarks             String    @default("")
+  progress_weight     Decimal?  @db.Decimal(9, 3)
   created_at          DateTime  @default(now()) @db.Timestamptz(6)
   updated_at          DateTime  @default(now()) @db.Timestamptz(6)
   project             Project   @relation(fields: [project_id], references: [id], onDelete: Cascade)
@@ -481,6 +490,7 @@ model Material {
   name       String
   unit_id    String?  @db.Uuid
   stocked    Boolean  @default(false)
+  lead_time_days Int  @default(7) @db.SmallInt
   category   String
   active     Boolean  @default(true)
   created_at DateTime @default(now()) @db.Timestamptz(6)
@@ -764,6 +774,12 @@ model ScheduleActivity {
   percent_complete Decimal? @db.Decimal(5, 2)
   responsible      String?
   status           String   @default("Not started")
+  activity_code    String?
+  location_id      String?  @db.Uuid
+  duration_days    Int?
+  actual_start     DateTime? @db.Date
+  actual_finish    DateTime? @db.Date
+  responsible_user_id String? @db.Uuid
   created_by       String   @db.Uuid
   updated_by       String   @db.Uuid
   created_at       DateTime @default(now()) @db.Timestamptz(6)

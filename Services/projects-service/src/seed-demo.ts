@@ -183,8 +183,8 @@ try {
     step("Continuing from where the last run stopped");
     const node = async (code: string) => (await db.wbsNode.findFirst({ where: { project_id: project.id, code }, select: { id: true } }))!;
     const order = async (activity: string) => (await db.workOrder.findFirst({ where: { project_id: project.id, activity }, select: { id: true } }))!;
-    excavationWbs = await node("1-1");
-    foundationWbs = await node("1-2");
+    excavationWbs = await node("1.1");
+    foundationWbs = await node("1.2");
     woExcavate = await order("Excavate foundation trenches");
     woFoundation = await order("Cast pad foundations");
     woColumns = await order("Ground floor columns");
@@ -205,13 +205,13 @@ try {
   const ground = await call("projects", "POST", `${p}/locations`, { parent_id: block.id, code: "A-GF", name: "Ground floor", type: "level" });
   const first = await call("projects", "POST", `${p}/locations`, { parent_id: block.id, code: "A-L1", name: "Level 1", type: "level" });
   const wbs = async (code: string, name: string, type: string, parent: Row | null, start: number, finish: number, location: Row) =>
-    call("projects", "POST", `${p}/wbs`, { parent_id: parent?.id ?? null, location_id: location.id, code, name, type, planned_start: day(start), planned_finish: day(finish) });
+    call("projects", "POST", `${p}/wbs`, { parent_id: parent?.id ?? null, location_ids: [location.id], code, name, type, planned_start: day(start), planned_finish: day(finish) });
   const substructure = await wbs("1", "Substructure", "phase", null, -40, 10, block);
-  excavationWbs = await wbs("1-1", "Excavation", "package", substructure, -40, -20, ground);
-  foundationWbs = await wbs("1-2", "Foundations", "package", substructure, -22, 10, ground);
+  excavationWbs = await wbs("1.1", "Excavation", "package", substructure, -40, -20, ground);
+  foundationWbs = await wbs("1.2", "Foundations", "package", substructure, -22, 10, ground);
   const superstructure = await wbs("2", "Superstructure", "phase", null, 5, 75, block);
-  const frameWbs = await wbs("2-1", "Columns and slabs", "package", superstructure, 5, 50, first);
-  const brickWbs = await wbs("2-2", "Brickwork", "package", superstructure, 35, 75, first);
+  const frameWbs = await wbs("2.1", "Columns and slabs", "package", superstructure, 5, 50, first);
+  const brickWbs = await wbs("2.2", "Brickwork", "package", superstructure, 35, 75, first);
 
   step("Budget");
   const budget = [
@@ -233,7 +233,7 @@ try {
   step("Schedule with linked activities");
   const activity = (title: string, start: number, finish: number, percent: number, status: string) =>
     call("projects", "POST", `${p}/schedule-activities`, { title, start_date: day(start), finish_date: day(finish), percent_complete: percent, status, responsible: "Site engineer" });
-  const actExcavate = await activity("Excavate foundations", -40, -21, 100, "Complete");
+  const actExcavate = await activity("Excavate foundations", -40, -21, 100, "Completed");
   const actFoundations = await activity("Cast foundations", -20, 8, 55, "In progress");
   const actColumns = await activity("Columns and ground slab", 9, 30, 0, "Not started");
   const actSlab = await activity("Level 1 slab", 31, 50, 0, "Not started");

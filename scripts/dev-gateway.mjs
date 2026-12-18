@@ -1,11 +1,14 @@
 import http from "node:http";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { createReadStream, readFileSync, statSync } from "node:fs";
+import { extname, join, resolve, sep } from "node:path";
+import { createGzip } from "node:zlib";
 
 const registry = JSON.parse(readFileSync(new URL("../services.json", import.meta.url), "utf8"));
 const portOf = (service) => process.env[`${service.name.toUpperCase()}_PORT`] ?? service.port;
 
-const PORT = Number(process.env.GATEWAY_PORT ?? 8080);
+const PORT = Number(process.env.GATEWAY_PORT ?? process.env.PORT ?? 8080);
+const STATIC_DIR = process.env.STATIC_DIR ? resolve(process.env.STATIC_DIR) : null;
 const AUTH = `http://127.0.0.1:${portOf(registry.services.find((service) => service.name === "auth"))}`;
 const INTERNAL_TOKEN = process.env.INTERNAL_SERVICE_TOKEN;
 
@@ -35,9 +38,10 @@ function sendJson(res, status, body) {
 function forward(req, res, target, path, extraHeaders = {}) {
   const headers = { ...req.headers };
   for (const name of INTERNAL_HEADERS) delete headers[name];
+  const remote = req.socket.remoteAddress ?? "";
   Object.assign(headers, extraHeaders, {
-    "x-forwarded-for": req.socket.remoteAddress ?? "",
-    "x-forwarded-proto": "http"
+    "x-forwarded-for": req.headers["x-forwarded-for"] ? `${req.headers["x-forwarded-for"]}, ${remote}` : remote,
+    "x-forwarded-proto": req.headers["x-forwarded-proto"] ?? "http"
   });
 
   const upstream = http.request(`${target}${path}`, { method: req.method, headers }, (upstreamRes) => {
@@ -75,6 +79,64 @@ function verify(req) {
   });
 }
 
+const CONTENT_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json",
+  ".svg": "image/svg+xml",
+  ".txt": "text/plain; charset=utf-8",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2"
+};
+const COMPRESSIBLE = new Set([".html", ".js", ".css", ".json", ".svg", ".txt"]);
+
+function isFile(path) {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function serveStatic(req, res, url) {
+  let pathname;
+  try {
+    pathname = decodeURIComponent(url.split("?")[0]);
+  } catch {
+    return sendJson(res, 400, { error: "Bad request" });
+  }
+  const requested = resolve(STATIC_DIR, `.${pathname}`);
+  const inside = requested.startsWith(STATIC_DIR + sep);
+  let file = inside && isFile(requested) ? requested : null;
+  if (!file) {
+    if (extname(pathname)) return sendJson(res, 404, { error: "Not found" });
+    file = join(STATIC_DIR, "index.html");
+  }
+
+  const ext = extname(file);
+  const gzip = COMPRESSIBLE.has(ext) && /\bgzip\b/.test(req.headers["accept-encoding"] ?? "");
+  res.writeHead(200, {
+    "content-type": CONTENT_TYPES[ext] ?? "application/octet-stream",
+    "cache-control": pathname.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    "referrer-policy": "strict-origin-when-cross-origin",
+    vary: "accept-encoding",
+    ...(gzip ? { "content-encoding": "gzip" } : {})
+  });
+  if (req.method === "HEAD") return res.end();
+  const stream = createReadStream(file);
+  stream.on("error", () => res.destroy());
+  if (gzip) stream.pipe(createGzip()).pipe(res);
+  else stream.pipe(res);
+}
+
 const server = http.createServer(async (req, res) => {
   const url = req.url ?? "/";
   req.headers["x-request-id"] = req.headers["x-request-id"] || randomUUID();
@@ -105,6 +167,8 @@ const server = http.createServer(async (req, res) => {
       "x-user-role": user.role
     });
   }
+
+  if (STATIC_DIR && !url.startsWith("/api/") && (req.method === "GET" || req.method === "HEAD")) return serveStatic(req, res, url);
 
   sendJson(res, 404, { error: "Not found" });
 });
