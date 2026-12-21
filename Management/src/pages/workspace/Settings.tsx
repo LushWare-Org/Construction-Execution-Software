@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, Building2, KeyRound, ListOrdered, Mail, Plus, ShieldCheck, SlidersHorizontal, Trash2, UserRound, UsersRound, type LucideIcon } from "lucide-react";
-import { api, type CompanyRole, type CompanySettings, type CompanyUser, type ProgressMethod, type ProjectMembership, type ProjectSettings, type SequenceStep, type SequenceTemplate, type SequenceTemplateInput, PROGRESS_METHOD_LABELS } from "../../lib/api";
+import { ArrowDown, ArrowUp, Building2, ChevronDown, ChevronRight, Copy, Eye, History, KeyRound, ListChecks, ListOrdered, Mail, Plus, RotateCcw, ShieldCheck, SlidersHorizontal, Trash2, UserRound, UsersRound, type LucideIcon } from "lucide-react";
+import { api, type CompanyResourceRecord, type CompanyRole, type CompanySettings, type CompanyUser, type JobChange, type JobSetup, type ProgressMethod, type ProjectMembership, type ProjectSettings, type SequenceStep, type SequenceTemplate, type SequenceTemplateInput, PROGRESS_METHOD_LABELS } from "../../lib/api";
 import { changePassword } from "../../lib/auth";
 import { cache } from "../../lib/cache";
 import {
-  Dialog, Empty, FieldGroup, FilterChips, FormTabs, Hint, ModuleFrame, Notice, Req, Panel, Pill, RowsTable, SearchToolbar, Select, dangerButtonClass, inputClass, labelClass,
-  primaryButtonClass, secondaryButtonClass, takeRemembered } from "./modules/components";
-import type { ModulePageProps } from "./modules/types";
+  Dialog, Empty, FieldGroup, FilterChips, FormTabs, Hint, ModuleFrame, Notice, Req, Panel, Pill, RowsTable, SearchToolbar, Select, TabBar, dangerButtonClass, inputClass, labelClass,
+  primaryButtonClass, rowButton, secondaryButtonClass, takeRemembered, useAction, useLoader } from "./modules/components";
+import { canOpenModule, canSeeTab, featureCatalog, type FeatureAction, type FeaturePart, type FeatureTab } from "./modules/features";
+import { moduleTitles } from "./modules/moduleRoutes";
+import type { ModuleName, ModulePageProps } from "./modules/types";
 
 type JobRole = { id: string; key: string; name: string };
-interface MenuItem { key: string; label: string; group: string; icon: LucideIcon; show: boolean }
+interface MenuItem { key: string; label: string; icon: LucideIcon; show: boolean }
 
 const jobDuties: Record<string, { does: string; approves: string }> = {
   company_admin: { does: "Sets up company lists (materials, workers, machines, suppliers), users and rates.", approves: "Everything, on every project." },
@@ -24,7 +26,9 @@ const jobDuties: Record<string, { does: string; approves: string }> = {
   viewer: { does: "Can look at everything on the project.", approves: "Nothing" }
 };
 
-export function Settings({ projectLabel, projects, selectedProjectId, settingsTab, settingsRequest, user, access }: ModulePageProps) {
+export function Settings({ projectLabel, projects, selectedProjectId, settingsTab, settingsRequest, user, access, can, previewJob, onPreviewJob }: ModulePageProps) {
+  const settingsTabs = featureCatalog.find((page) => page.module === "Settings")!.tabs;
+  const tabOn = (key: string) => { const item = settingsTabs.find((entry) => entry.key === key); return !access || !item || canSeeTab(item, can); };
   const [savedTab, setTab] = useState(() => takeRemembered("tab.settings") ?? "Profile");
   const [settings, setSettings] = useState<ProjectSettings | null>(null);
   const [companySettings, setCompanySettings] = useState<CompanySettings | null>(null);
@@ -39,13 +43,14 @@ export function Settings({ projectLabel, projects, selectedProjectId, settingsTa
   const [notice, setNotice] = useState<string | null>(null);
 
   const menu: MenuItem[] = [
-    { key: "Profile", label: "My profile and password", group: "You", icon: UserRound, show: true },
-    { key: "Project configuration", label: "Project details", group: "This project", icon: SlidersHorizontal, show: Boolean(selectedProjectId) },
-    { key: "Project team", label: "Project team", group: "This project", icon: UsersRound, show: Boolean(selectedProjectId) && canManage },
-    { key: "Company", label: "Company details", group: "Company", icon: Building2, show: canManageCompany },
-    { key: "Users", label: "User logins", group: "Company", icon: KeyRound, show: canManageCompany },
-    { key: "Work sequences", label: "Standard work sequences", group: "Company", icon: ListOrdered, show: true },
-    { key: "Roles & permissions", label: "Who does what", group: "Help", icon: ShieldCheck, show: true }
+    { key: "Profile", label: "My profile", icon: UserRound, show: true },
+    { key: "Project configuration", label: "Project details", icon: SlidersHorizontal, show: Boolean(selectedProjectId) && tabOn("Project configuration") },
+    { key: "Project team", label: "Project team", icon: UsersRound, show: Boolean(selectedProjectId) && canManage },
+    { key: "Roles & permissions", label: "Who does what", icon: ShieldCheck, show: tabOn("Roles & permissions") },
+    { key: "Company", label: "Company details", icon: Building2, show: canManageCompany },
+    { key: "Users", label: "Company logins", icon: KeyRound, show: canManageCompany },
+    { key: "Jobs", label: "Jobs & permissions", icon: ListChecks, show: canManageCompany },
+    { key: "Work sequences", label: "Work templates", icon: ListOrdered, show: tabOn("Work sequences") }
   ];
   const visible = menu.filter((item) => item.show);
   const tab = visible.some((item) => item.key === savedTab) ? savedTab : "Profile";
@@ -102,14 +107,8 @@ export function Settings({ projectLabel, projects, selectedProjectId, settingsTa
   const needsProject = (content: ReactNode) => !selectedProjectId ? <Empty>Choose a project first.</Empty> : loading ? <Empty>Loading…</Empty> : content;
 
   return <ModuleFrame title="Settings" description="Your login, this project's details and team, and company-wide settings." projectLabel={projectLabel}>
-    <div className="grid gap-4 lg:grid-cols-[240px_minmax(0,1fr)]">
-      <nav aria-label="Settings" className="grid content-start gap-3 rounded-xl border border-slate-200 bg-white p-3">
-        {[...new Set(visible.map((item) => item.group))].map((group) => <div key={group} className="grid gap-1">
-          <span className="px-2 text-xs font-semibold text-slate-500">{group}</span>
-          <div className="flex flex-wrap gap-1 lg:grid">{visible.filter((item) => item.group === group).map(({ key, label, icon: Icon }) => <button key={key} type="button" aria-current={key === tab ? "page" : undefined} onClick={() => selectTab(key)}
-            className={`flex min-h-10 items-center gap-2 rounded-lg px-3 text-left text-sm font-semibold ${key === tab ? "bg-[#173b63] text-white" : "text-slate-700 hover:bg-slate-100"}`}><Icon size={16} className="shrink-0" />{label}</button>)}</div>
-        </div>)}
-      </nav>
+    <div className="grid gap-4">
+      <section className="rounded-xl border border-slate-200 bg-white"><TabBar tabs={visible.map((item) => item.label)} active={current.label} onChange={(label) => { const next = visible.find((item) => item.label === label); if (next) selectTab(next.key); }} /></section>
       <div className="grid content-start gap-4">
         <Notice error={error} notice={notice} onClose={() => { setError(null); setNotice(null); }} />
         <Panel title={current.label} icon={current.icon}>
@@ -142,7 +141,16 @@ export function Settings({ projectLabel, projects, selectedProjectId, settingsTa
             }, success)}
             onResetPassword={(id, password) => run(async () => {
               await api.resetCompanyUserPassword(id, password);
-            }, "Password changed. Their other devices have been signed out.")} />}
+            }, "Password changed. Their other devices have been signed out.")}
+            onSaveProjects={(target, changes) => run(async () => {
+              for (const change of changes) {
+                if (!change.role_key) { if (change.membership_id) await api.deleteProjectMembership(change.project_id, change.membership_id); }
+                else if (change.membership_id) await api.updateProjectMembership(change.project_id, change.membership_id, change.role_key);
+                else await api.addProjectMembership(change.project_id, { user_id: target.id, role_key: change.role_key });
+              }
+              setCompanyUsers(await api.listCompanyUsers());
+              if (changes.some((change) => change.project_id === selectedProjectId)) setMemberships(await api.listProjectMemberships(selectedProjectId));
+            }, `Projects saved for ${target.full_name || target.email}.`)} />}
           {tab === "Project team" && needsProject(<UsersTab projectId={selectedProjectId} memberships={memberships} roles={jobRoles} currentEmail={user?.email}
             onAdd={(email, role) => run(async () => {
               const created = await api.addProjectMembership(selectedProjectId, { email, role_key: role });
@@ -159,6 +167,7 @@ export function Settings({ projectLabel, projects, selectedProjectId, settingsTa
               setMemberships((list) => list.filter((item) => item.id !== membership.id));
               setCompanyUsers([]);
             }, `${membership.user.full_name || membership.user.email} taken off ${projectLabel}.`)} />)}
+          {tab === "Jobs" && <JobsTab hasProject={Boolean(selectedProjectId)} previewing={previewJob ?? null} onPreview={onPreviewJob} onJobsChanged={() => { if (selectedProjectId) api.listProjectRoles(selectedProjectId).then(setJobRoles).catch(() => undefined); }} />}
           {tab === "Roles & permissions" && <RolesTab roles={jobRoles} memberships={memberships} showCounts={canManage} />}
           {tab === "Project configuration" && needsProject(settings && <ConfigurationTab key={settings.project_id} settings={settings} readOnly={!canManage}
             onSave={(input) => run(async () => { setSettings(await api.saveProjectSettings(selectedProjectId, input)); }, "Project details saved.")} />)}
@@ -246,7 +255,9 @@ function ProfileTab({ user, projectLabel, projectRole, onChangePassword }: {
 
 const userStatus = (user: CompanyUser) => !user.is_active ? "Cannot sign in" : user.locked_until && new Date(user.locked_until) > new Date() ? "Locked" : "Active";
 
-function CompanyUsersTab({ users, roles, projects, jobRoles, defaultProjectId, currentEmail, onLoad, onCreate, onUpdate, onResetPassword }: {
+type ProjectChange = { project_id: string; membership_id?: string; role_key: string | null };
+
+function CompanyUsersTab({ users, roles, projects, jobRoles, defaultProjectId, currentEmail, onLoad, onCreate, onUpdate, onResetPassword, onSaveProjects }: {
   users: CompanyUser[];
   currentEmail?: string;
   roles: CompanyRole[];
@@ -254,11 +265,18 @@ function CompanyUsersTab({ users, roles, projects, jobRoles, defaultProjectId, c
   jobRoles: JobRole[];
   defaultProjectId: string;
   onLoad: () => Promise<boolean>;
-  onCreate: (input: { email: string; full_name: string; password: string; role_key: string; project_id?: string; project_role_key?: string }) => Promise<boolean>;
+  onCreate: (input: NewLogin) => Promise<boolean>;
   onUpdate: (id: string, input: { full_name?: string; is_active?: boolean; role_key?: string }, success: string) => Promise<boolean>;
   onResetPassword: (id: string, password: string) => Promise<boolean>;
+  onSaveProjects: (user: CompanyUser, changes: ProjectChange[]) => Promise<boolean>;
 }) {
-  const [creating, setCreating] = useState(false);
+  const [preset] = useState(() => takeRemembered("logins.newFor"));
+  const [creating, setCreating] = useState(Boolean(preset));
+  const [linking, setLinking] = useState<CompanyUser[] | null>(null);
+  const people = useLoader(() => api.listCompanyResources("workers"), [], [] as CompanyResourceRecord[]);
+  const linked = new Set(users.map((user) => user.person?.worker_id).filter(Boolean));
+  const free = people.data.filter((person) => person.active !== false && !linked.has(person.id));
+  const unlinked = users.filter((user) => !user.person);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [editing, setEditing] = useState<CompanyUser | null>(null);
@@ -270,8 +288,9 @@ function CompanyUsersTab({ users, roles, projects, jobRoles, defaultProjectId, c
     if (users.length === 0) void onLoad();
   }, []);
 
-  if (creating) return <div className="p-4"><CreateUserDialog roles={roles} projects={projects} jobRoles={jobRoles} defaultProjectId={defaultProjectId} onClose={() => setCreating(false)} onCreate={async (input) => { const ok = await onCreate(input); if (ok) setCreating(false); return ok; }} /></div>;
-  if (editing) return <div className="p-4"><EditUserDialog user={editing} roles={roles} self={isMe(editing.email)} onClose={() => setEditing(null)} onUpdate={onUpdate} onResetPassword={onResetPassword} /></div>;
+  if (creating) return <div className="p-4"><CreateUserDialog roles={roles} projects={projects} jobRoles={jobRoles} defaultProjectId={defaultProjectId} people={free} presetPerson={preset ?? ""} onClose={() => setCreating(false)} onCreate={async (input) => { const ok = await onCreate(input); if (ok) setCreating(false); return ok; }} /></div>;
+  if (linking) return <div className="p-4"><LinkPeopleDialog users={linking} people={free} allPeople={people.data} onClose={() => setLinking(null)} onChanged={() => { void onLoad(); void people.reload(); }} /></div>;
+  if (editing) return <div className="p-4"><EditUserDialog user={editing} roles={roles} projects={projects} jobRoles={jobRoles} self={isMe(editing.email)} onClose={() => setEditing(null)} onUpdate={onUpdate} onResetPassword={onResetPassword} onSaveProjects={onSaveProjects} /></div>;
 
   return <>
     <div className="grid gap-3 p-4">
@@ -279,11 +298,13 @@ function CompanyUsersTab({ users, roles, projects, jobRoles, defaultProjectId, c
         <SearchToolbar value={search} onChange={setSearch} placeholder="Search name or email" />
         <button type="button" onClick={() => setCreating(true)} className={primaryButtonClass}><Plus size={18} />Make a login</button>
       </div>
+      {users.length > 0 && unlinked.length > 0 && <Hint>{unlinked.length === 1 && isMe(unlinked[0].email) ? "Your login is" : `${unlinked.length} login${unlinked.length === 1 ? " is" : "s are"}`} not linked to a person in Company lists → People yet, so {unlinked.length === 1 ? "it does" : "they do"} not show in the People list. <button type="button" className="font-semibold text-blue-700 hover:underline" onClick={() => setLinking(unlinked)}>Fix now →</button></Hint>}
       <FilterChips value={statusFilter} onChange={setStatusFilter} options={[{ value: "", label: "Everyone", count: users.length }, ...["Active", "Locked", "Cannot sign in"].map((value) => ({ value, label: value, count: count(value) })).filter((option) => option.count > 0)]} />
     </div>
     <RowsTable rows={shown} onEdit={setEditing} empty={search || statusFilter ? "Nobody matches." : "Loading…"} columns={[
       { label: "Name", render: (user) => <span className="inline-flex flex-wrap items-center gap-2 font-semibold text-slate-900">{user.full_name || "No name"}{isMe(user.email) && <Pill tone="blue">You</Pill>}</span> },
       { label: "Email", render: (user) => <span className="break-all">{user.email}</span> },
+      { label: "Person", render: (user) => user.person ? `${user.person.employee_no} — ${user.person.name}` : <button type="button" className={rowButton()} onClick={(event) => { event.stopPropagation(); setLinking([user]); }}>Link to a person</button> },
       { label: "Company role", render: (user) => user.company_roles[0]?.name ?? "Member" },
       { label: "Projects", render: (user) => user.company_roles[0]?.key === "company_admin" ? "All projects" : user.projects.length === 0 ? <span className="text-slate-500">None yet</span> : user.projects.map((item) => `${item.project_name} (${item.role_name ?? "Member"})`).join(", ") },
       { label: "Status", render: (user) => <Pill tone={userStatus(user) === "Active" ? "green" : userStatus(user) === "Locked" ? "amber" : undefined}>{userStatus(user)}</Pill> }
@@ -291,15 +312,20 @@ function CompanyUsersTab({ users, roles, projects, jobRoles, defaultProjectId, c
   </>;
 }
 
-function CreateUserDialog({ roles, projects, jobRoles, defaultProjectId, onClose, onCreate }: {
+type NewLogin = { email: string; full_name: string; password: string; role_key: string; project_id?: string; project_role_key?: string; worker_id?: string };
+
+function CreateUserDialog({ roles, projects, jobRoles, defaultProjectId, people, presetPerson, onClose, onCreate }: {
   roles: CompanyRole[];
   projects: ModulePageProps["projects"];
   jobRoles: JobRole[];
   defaultProjectId: string;
+  people: CompanyResourceRecord[];
+  presetPerson: string;
   onClose: () => void;
-  onCreate: (input: { email: string; full_name: string; password: string; role_key: string; project_id?: string; project_role_key?: string }) => Promise<boolean>;
+  onCreate: (input: NewLogin) => Promise<boolean>;
 }) {
-  const [form, setForm] = useState({ email: "", full_name: "", password: "", role_key: "member", project_id: defaultProjectId, project_role_key: "site_engineer" });
+  const [form, setForm] = useState({ worker_id: presetPerson, email: "", password: "", role_key: "member", project_id: defaultProjectId, project_role_key: "site_engineer" });
+  const person = people.find((item) => item.id === form.worker_id);
   const [busy, setBusy] = useState(false);
   const roleOptions = jobRoles.length ? jobRoles : Object.keys(jobDuties).filter((key) => key !== "company_admin").map((key) => ({ id: key, key, name: key.replaceAll("_", " ") }));
   const set = (key: keyof typeof form) => (value: string) => setForm((current) => ({ ...current, [key]: value }));
@@ -307,13 +333,14 @@ function CreateUserDialog({ roles, projects, jobRoles, defaultProjectId, onClose
   async function submit(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
-    await onCreate({ email: form.email.trim(), full_name: form.full_name.trim(), password: form.password, role_key: form.role_key, ...(form.project_id ? { project_id: form.project_id, project_role_key: form.project_role_key } : {}) });
+    await onCreate({ worker_id: form.worker_id, email: form.email.trim(), full_name: String(person?.name ?? ""), password: form.password, role_key: form.role_key, ...(form.project_id ? { project_id: form.project_id, project_role_key: form.project_role_key } : {}) });
     setBusy(false);
   }
   return <Dialog inline title="Make a login for someone" onClose={onClose} onSubmit={submit} submitLabel="Make login" busy={busy}>
     <FormTabs tabs={[
     { label: "Login", required: true, content: <div className="grid gap-4 sm:grid-cols-2">
-      <label className={labelClass}><span>Full name<Req /></span><input required value={form.full_name} onChange={(event) => set("full_name")(event.target.value)} className={inputClass} /></label>
+      <label className={labelClass}><span>Which person?<Req /></span><Select required value={form.worker_id} onChange={set("worker_id")} options={people.map((item) => ({ value: item.id, label: `${String(item.employee_no)} — ${String(item.name)}` }))} placeholder="Choose from Company lists → People…" />
+        <span className="font-normal text-slate-600">Only company staff get logins. Not in the list? Add them in Company lists → People first.</span></label>
       <label className={labelClass}><span>Email address<Req /></span><input type="email" required value={form.email} onChange={(event) => set("email")(event.target.value)} className={inputClass} /></label>
       <label className={`${labelClass} sm:col-span-2`}><span>First password<Req /></span><input type="text" required minLength={10} maxLength={200} autoComplete="off" value={form.password} onChange={(event) => set("password")(event.target.value)} className={inputClass} />
         <span className="font-normal text-slate-600">At least 10 characters. Give it to them; they can change it in Settings.</span></label>
@@ -331,9 +358,82 @@ function CreateUserDialog({ roles, projects, jobRoles, defaultProjectId, onClose
   </Dialog>;
 }
 
-function EditUserDialog({ user, roles, self, onClose, onUpdate, onResetPassword }: {
+const sameName = (a: string, b: string) => { const clean = (value: string) => value.toLowerCase().replace(/[^a-z]/g, ""); return clean(a) !== "" && clean(a) === clean(b); };
+
+function nextEmployeeNumbers(people: CompanyResourceRecord[], count: number) {
+  let best = { prefix: "E-", value: 0, width: 3 };
+  for (const person of people) {
+    const match = /^(.*?)(\d+)$/.exec(String(person.employee_no ?? "").trim());
+    if (match && Number(match[2]) > best.value) best = { prefix: match[1], value: Number(match[2]), width: match[2].length };
+  }
+  return Array.from({ length: count }, (_, index) => `${best.prefix}${String(best.value + index + 1).padStart(best.width, "0")}`);
+}
+
+function LinkPeopleDialog({ users, people, allPeople, onClose, onChanged }: { users: CompanyUser[]; people: CompanyResourceRecord[]; allPeople: CompanyResourceRecord[]; onClose: () => void; onChanged: () => void }) {
+  const trades = useLoader(() => api.listCompanyResources("trades"), [], [] as CompanyResourceRecord[]);
+  const suggest = (user: CompanyUser) => {
+    const matches = people.filter((person) => sameName(String(person.name), user.full_name || user.email.split("@")[0]));
+    return matches.length === 1 ? matches[0].id : matches.length > 1 ? "" : "new";
+  };
+  const [choice, setChoice] = useState<Record<string, string>>(() => Object.fromEntries(users.map((user) => [user.id, suggest(user)])));
+  const [fresh, setFresh] = useState<Record<string, { employee_no: string; trade_id: string }>>(() => {
+    const numbers = nextEmployeeNumbers(allPeople, users.length);
+    return Object.fromEntries(users.map((user, index) => [user.id, { employee_no: numbers[index], trade_id: "" }]));
+  });
+  const [done, setDone] = useState<Set<string>>(new Set());
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const tradeFor = (user: CompanyUser) => {
+    const jobs = [...new Set(user.projects.map((item) => item.role_name ?? "").filter(Boolean))];
+    const matches = jobs.length === 1 ? trades.data.filter((trade) => sameName(String(trade.name), jobs[0])) : [];
+    return matches.length === 1 ? matches[0].id : "";
+  };
+  const taken = new Set(Object.entries(choice).filter(([id, value]) => value && value !== "new" && !done.has(id)).map(([, value]) => value));
+  async function link(user: CompanyUser) {
+    const picked = choice[user.id];
+    setBusy(user.id); setError(null);
+    try {
+      let workerId = picked;
+      if (picked === "new") {
+        const details = fresh[user.id] ?? { employee_no: "", trade_id: "" };
+        const tradeId = details.trade_id || tradeFor(user);
+        if (!details.employee_no.trim()) throw new Error("Type an employee number for the new person.");
+        const created = await api.createCompanyResource("workers", { employee_no: details.employee_no.trim(), name: user.full_name || user.email, trade_id: tradeId || null, employment_type: "Employee", active: true });
+        workerId = created.id;
+      }
+      await api.linkLoginToPerson(user.id, workerId);
+      setDone((current) => new Set(current).add(user.id));
+      onChanged();
+    } catch (reason) { setError((reason as Error).message); }
+    finally { setBusy(null); }
+  }
+  return <Dialog inline title="Link logins to people" onClose={onClose} onSubmit={(event) => { event.preventDefault(); onClose(); }} submitLabel="Done">
+    <p className="max-w-3xl text-sm text-slate-600">Each login belongs to one person in Company lists → People. If a person with the same name is already there, they are chosen for you. If not, the login is added as a new person with the next employee number. Check it and press Link.</p>
+    {error && <p className="text-sm font-semibold text-red-700">{error}</p>}
+    <div className="grid gap-2">{users.map((user) => {
+      const picked = choice[user.id] ?? "";
+      const options = [...people.filter((person) => person.id === picked || !taken.has(person.id)).map((person) => ({ value: person.id, label: `${String(person.employee_no)} — ${String(person.name)}` })), { value: "new", label: `➕ Add ${user.full_name || "them"} as a new person` }];
+      return <div key={user.id} className="grid items-end gap-3 rounded-xl border border-slate-200 p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_auto]">
+        <span className="text-sm"><strong className="text-slate-900">{user.full_name || "No name"}</strong><small className="block break-all text-slate-600">{user.email}</small></span>
+        {done.has(user.id) ? <Pill tone="green">Linked</Pill> : <div className="grid gap-2">
+          <Select value={picked} onChange={(value) => setChoice((current) => ({ ...current, [user.id]: value }))} options={options} placeholder="Choose a person…" />
+          {picked === "new" && <div className="grid gap-2 sm:grid-cols-2">
+            <input aria-label="Employee no." placeholder="Employee no." value={fresh[user.id]?.employee_no ?? ""} onChange={(event) => setFresh((current) => ({ ...current, [user.id]: { employee_no: event.target.value, trade_id: current[user.id]?.trade_id ?? "" } }))} className={inputClass} />
+            <Select value={fresh[user.id]?.trade_id || tradeFor(user)} onChange={(value) => setFresh((current) => ({ ...current, [user.id]: { employee_no: current[user.id]?.employee_no ?? "", trade_id: value } }))} options={trades.data.map((trade) => ({ value: trade.id, label: String(trade.name) }))} placeholder="Position / trade (optional)" />
+          </div>}
+        </div>}
+        {!done.has(user.id) && <button type="button" disabled={!picked || busy !== null} className={rowButton()} onClick={() => void link(user)}>{busy === user.id ? "Linking…" : "Link"}</button>}
+      </div>;
+    })}</div>
+  </Dialog>;
+}
+
+function EditUserDialog({ user, roles, projects, jobRoles, self, onClose, onUpdate, onResetPassword, onSaveProjects }: {
   user: CompanyUser;
   roles: CompanyRole[];
+  projects: ModulePageProps["projects"];
+  jobRoles: JobRole[];
+  onSaveProjects: (user: CompanyUser, changes: ProjectChange[]) => Promise<boolean>;
   self: boolean;
   onClose: () => void;
   onUpdate: (id: string, input: { full_name?: string; is_active?: boolean; role_key?: string }, success: string) => Promise<boolean>;
@@ -346,6 +446,11 @@ function EditUserDialog({ user, roles, self, onClose, onUpdate, onResetPassword 
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const startJobs = Object.fromEntries(user.projects.map((item) => [item.project_id, item.role_key ?? ""]));
+  const [jobs, setJobs] = useState<Record<string, string>>(startJobs);
+  const jobOptions = (jobRoles.length ? jobRoles : Object.keys(jobDuties).filter((key) => key !== "company_admin").map((key) => ({ id: key, key, name: key.replaceAll("_", " ") })))
+    .map((role) => ({ value: role.key, label: role.name }));
+  const isAdmin = roleKey === "company_admin";
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (password && password.length < 10) { setError("The new password must be at least 10 characters."); return; }
@@ -357,6 +462,12 @@ function EditUserDialog({ user, roles, self, onClose, onUpdate, onResetPassword 
     let ok = true;
     if (Object.keys(changes).length) ok = await onUpdate(user.id, changes, `${user.full_name || user.email} saved.`);
     if (ok && password) ok = await onResetPassword(user.id, password);
+    const projectChanges: ProjectChange[] = projects.filter((project) => (jobs[project.id] ?? "") !== (startJobs[project.id] ?? "")).map((project) => ({
+      project_id: project.id,
+      membership_id: user.projects.find((item) => item.project_id === project.id)?.membership_id,
+      role_key: jobs[project.id] || null
+    }));
+    if (ok && projectChanges.length) ok = await onSaveProjects(user, projectChanges);
     setBusy(false);
     if (ok) onClose();
   }
@@ -368,6 +479,15 @@ function EditUserDialog({ user, roles, self, onClose, onUpdate, onResetPassword 
       <label className={labelClass}>Email address<input value={user.email} disabled className={inputClass} /></label>
       <label className={labelClass}>Can they sign in?<Select value={active ? "active" : "inactive"} disabled={self} onChange={(value) => setActive(value === "active")} options={[{ value: "active", label: "Yes" }, { value: "inactive", label: "No — stop this login" }]} /></label>
     </div> },
+    { label: "Projects", hint: isAdmin ? undefined : "Pick a job to put them on a project. Pick \"Not on this project\" to take them off.", content: isAdmin
+      ? <Hint>A company admin sees and manages every project, so there is nothing to choose here.</Hint>
+      : <div className="grid gap-2">{projects.length === 0 ? <Empty>No projects yet.</Empty> : projects.map((project) => {
+        const on = Boolean(jobs[project.id]);
+        return <div key={project.id} className={`grid items-center gap-2 rounded-xl border px-3 py-2 sm:grid-cols-[minmax(0,1fr)_16rem] ${on ? "border-[#173b63]/25 bg-[#173b63]/[0.03]" : "border-slate-200"}`}>
+          <span className="text-sm"><strong className="text-slate-900">{project.name}</strong>{project.status && project.status !== "active" && <small className="ml-2 text-xs capitalize text-slate-500">{project.status}</small>}</span>
+          <Select value={jobs[project.id] ?? ""} onChange={(value) => setJobs((current) => ({ ...current, [project.id]: value }))} options={[{ value: "", label: "Not on this project" }, ...jobOptions]} />
+        </div>;
+      })}</div> },
     { label: "Company role and password", content: <div className="grid gap-4 sm:grid-cols-2">
       <label className={labelClass}>Company role<Select value={roleKey} disabled={self} onChange={setRoleKey} options={[{ value: "member", label: "Member" }, ...roles.map((role) => ({ value: role.key, label: role.name }))]} />
         <span className="font-normal text-slate-600">A company admin sees and manages every project. A member sees only the projects they are put on.</span></label>
@@ -407,6 +527,7 @@ function UsersTab({ projectId, memberships, roles, currentEmail, onAdd, onChange
     <div className="flex flex-wrap items-center gap-2 p-4">
       <SearchToolbar value={search} onChange={setSearch} placeholder="Search name, email or job" />
       <button type="button" onClick={() => setAdding(true)} className={primaryButtonClass}><Plus size={18} />Add a person</button>
+      <p className="w-full text-sm text-slate-600">This is the same list as Company lists → On this project → People. Adding someone here also puts them on the project; taking them off here takes them off the project too.</p>
     </div>
     <RowsTable rows={shown} onEdit={setEditing} canEdit={(membership) => !isMe(membership.user.email)} empty={search ? "Nobody matches." : "Nobody is on this project yet."} columns={[
       { label: "Name", render: (membership) => <span className="inline-flex flex-wrap items-center gap-2 font-semibold text-slate-900">{membership.user.full_name || "No name"}{isMe(membership.user.email) && <Pill tone="blue">You</Pill>}</span> },
@@ -430,7 +551,7 @@ function AddMemberDialog({ people, roles, onClose, onAdd }: { people: Array<{ id
   return <Dialog inline title="Add a person to this project" onClose={onClose} onSubmit={submit} submitLabel="Add to project" busy={busy}>
     <div className="grid gap-4">
       <label className={labelClass}><span>Who?<Req /></span><input type="email" required list="project-people" placeholder="Type their name or email" value={email} onChange={(event) => setEmail(event.target.value)} className={inputClass} /><datalist id="project-people">{people.map((person) => <option key={person.id} value={person.email}>{person.full_name || person.email}</option>)}</datalist>
-        <span className="font-normal text-slate-600">They need a login first. Company admins make logins under "User logins".</span></label>
+        <span className="font-normal text-slate-600">They need a login first. Company admins make logins under "Company logins".</span></label>
       <label className={labelClass}>Their job on this project<Select value={role} onChange={setRole} options={roles.map((item) => ({ value: item.key, label: item.name }))} /></label>
       {duties && <p className="rounded-xl bg-slate-50 p-3 text-sm text-slate-700"><strong>Does:</strong> {duties.does}<br /><strong>Approves:</strong> {duties.approves}</p>}
     </div>
@@ -467,16 +588,31 @@ function EditMemberDialog({ membership, roles, onClose, onSave, onRemove }: {
 }
 
 function RolesTab({ roles, memberships, showCounts }: { roles: JobRole[]; memberships: ProjectMembership[]; showCounts: boolean }) {
-  const list = roles.length ? roles : Object.keys(jobDuties).map((key) => ({ id: key, key, name: key.replaceAll("_", " ") }));
-  return <>
-    <p className="p-4 text-sm text-slate-600">What each job does and what it can approve. Each person's job is set in "Project team".</p>
-    <RowsTable rows={list} columns={[
-      { label: "Job", render: (item) => <span className="font-semibold capitalize text-slate-900">{item.name}{showCounts ? <span className="ml-2 font-normal normal-case text-slate-500">({memberships.filter((membership) => membership.role_key === item.key).length} on this project)</span> : null}</span> },
-      { label: "Does", render: (item) => jobDuties[item.key]?.does ?? "Custom job." },
-      { label: "Approves", render: (item) => jobDuties[item.key]?.approves ?? "—" }
-    ]} />
-  </>;
+  const list = (roles.length ? roles : Object.keys(jobDuties).map((key) => ({ id: key, key, name: key.replaceAll("_", " ") })))
+    .map((item) => ({ ...item, people: memberships.filter((membership) => membership.role_key === item.key) }))
+    .sort((a, b) => Number(b.people.length > 0) - Number(a.people.length > 0));
+  return <RowsTable rows={list} columns={[
+    { label: "Job", render: (item) => <span className="font-semibold capitalize text-slate-900">{item.name}</span> },
+    ...(showCounts ? [{ label: "People", render: (item: (typeof list)[number]) => item.people.length === 0 ? <span className="text-slate-400">Nobody</span> : <span className="flex flex-wrap items-center gap-1.5">
+      <span className="rounded-full bg-[#173b63]/10 px-2 py-0.5 text-xs font-semibold text-[#173b63]">{item.people.length}</span>
+      {item.people.map((membership) => <span key={membership.id} title={membership.user.email} className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">{membership.user.full_name || membership.user.email}</span>)}
+    </span> }] : []),
+    { label: "Does", render: (item) => <span className="text-slate-600">{jobShort[item.key] ?? "Custom job."}</span> }
+  ]} />;
 }
+
+const jobShort: Record<string, string> = {
+  company_admin: "Sets up the company. Can do everything.",
+  project_manager: "Runs the project and approves orders.",
+  planner: "Plans the work and the schedule.",
+  site_engineer: "Gives out work and approves daily reports.",
+  foreman: "Fills in the crew's daily report.",
+  qa_qc: "Checks quality and inspections.",
+  procurement: "Orders materials from suppliers.",
+  storekeeper: "Receives and issues stock.",
+  cost_controller: "Watches the budget and spending.",
+  viewer: "Looks only, changes nothing."
+};
 
 const blankStep = (): SequenceStep => ({ title: "", duration_days: 1, link_type: "FS", lag_days: 0, hold: "" });
 
@@ -616,4 +752,266 @@ function ConfigurationTab({ settings, readOnly, onSave }: {
     </FieldGroup>
     {!readOnly && <FormActions saving={saving} label="Save project details" />}
   </fieldset></form>;
+}
+
+const actionOrder: FeatureAction[] = ["view", "create", "edit", "delete", "approve"];
+const actionLabels: Record<FeatureAction, string> = { view: "See", create: "Add", edit: "Change", delete: "Delete", approve: "Approve" };
+type Level = "none" | "see" | "full";
+const jobAreas: Array<{ name: string; modules: ModuleName[] }> = [
+  { name: "Home", modules: ["Dashboard"] },
+  { name: "Site", modules: ["Work Orders", "Daily Logs", "Quality & Inspections", "Site Coordination"] },
+  { name: "Plan", modules: ["Planning & Schedule", "WBS & Work Packages"] },
+  { name: "Materials", modules: ["Materials & Procurement"] },
+  { name: "Money", modules: ["Cost Control", "Workforce", "Equipment"] },
+  { name: "Reports", modules: ["Progress & Performance", "Reports"] },
+  { name: "Setup", modules: ["Company & Project Setup", "Settings"] }
+];
+const levelHint: Record<Level | "mixed", string> = {
+  none: "Hidden from menu",
+  see: "Shows numbers, status, money and open work orders",
+  full: "Shows everything, with Needs you and Start something",
+  mixed: "Some boxes on — pick one to tidy up"
+};
+const levels: Array<[Level, string]> = [["none", "No access"], ["see", "See only"], ["full", "Full"]];
+const jobPages = featureCatalog.map((page) => ({ ...page, tabs: page.tabs.map((item) => ({ ...item, parts: item.parts.filter((part) => !part.company) })) }));
+const partHome = new Map<string, string>();
+for (const page of featureCatalog) for (const item of page.tabs.flatMap((one) => [one, ...(one.subs ?? [])])) for (const part of item.parts) {
+  if (!part.linked && !part.company && !partHome.has(part.resource)) partHome.set(part.resource, `${moduleTitles[page.module]} › ${item.label}`);
+}
+const showNames = new Map(featureCatalog.flatMap((page) => page.tabs.flatMap((item) => [item, ...(item.subs ?? [])]).flatMap((item) => item.show ? [[item.show, `${moduleTitles[page.module]} › ${item.label} tab`] as const] : [])));
+
+function permissionName(key: string) {
+  const shown = showNames.get(key);
+  if (shown) return shown;
+  const [resource, act] = key.split(".") as [string, FeatureAction];
+  for (const page of jobPages) for (const item of page.tabs.flatMap((one) => [one, ...(one.subs ?? [])])) for (const part of item.parts) {
+    if (part.resource === resource && !part.linked) return `${moduleTitles[page.module]} › ${part.label}: ${actionLabels[act] ?? act}`;
+  }
+  return key;
+}
+
+function JobsTab({ hasProject, previewing, onPreview, onJobsChanged }: { hasProject: boolean; previewing: string | null; onPreview?: ModulePageProps["onPreviewJob"]; onJobsChanged: () => void }) {
+  const jobs = useLoader(() => api.listJobs(), [], [] as JobSetup[]);
+  const action = useAction();
+  const [selectedId, setSelectedId] = useState("");
+  const [draft, setDraft] = useState<Set<string> | null>(null);
+  const [dialog, setDialog] = useState<"copy" | "rename" | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
+  const [area, setArea] = useState(jobAreas[0].name);
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const flip = (module: string) => setExpanded((list) => { const next = new Set(list); if (next.has(module)) next.delete(module); else next.add(module); return next; });
+  const areaPages = jobPages.filter((page) => jobAreas.find((item) => item.name === area)?.modules.includes(page.module));
+  const allOpen = areaPages.length > 0 && areaPages.every((page) => expanded.has(page.module));
+  const job = jobs.data.find((item) => item.id === selectedId) ?? jobs.data[0];
+  const saved = new Set(job?.permissions ?? []);
+  const current = draft ?? saved;
+  const changeCount = draft ? [...draft].filter((key) => !saved.has(key)).length + [...saved].filter((key) => !draft.has(key)).length : 0;
+  const draftCan = (permission: string) => current.has(permission);
+
+  function pick(id: string) {
+    if (changeCount > 0 && !window.confirm("You have changes that are not saved. Leave them?")) return;
+    setDraft(null); setSelectedId(id); setShowHistory(false); action.clear();
+  }
+  function toggle(resource: string, act: FeatureAction, on: boolean) {
+    const next = new Set(current);
+    if (on) { next.add(`${resource}.${act}`); if (act !== "view") next.add(`${resource}.view`); }
+    else if (act === "view") actionOrder.forEach((item) => next.delete(`${resource}.${item}`));
+    else next.delete(`${resource}.${act}`);
+    setDraft(next);
+  }
+  async function afterChange(id?: string) {
+    setDraft(null);
+    await jobs.reload();
+    if (id) setSelectedId(id);
+    onJobsChanged();
+  }
+  async function save() {
+    if (!job || !draft) return;
+    const done = await action.run(() => api.saveJobPermissions(job.id, [...draft]), `${job.name} saved. People with this job get the change the next time they open a page.`);
+    if (done) await afterChange();
+  }
+  async function reset() {
+    if (!job || !window.confirm(`Put back the standard tick boxes for ${job.name}?`)) return;
+    const done = await action.run(() => api.resetJob(job.id), `${job.name} is back to the standard settings.`);
+    if (done) await afterChange();
+  }
+  async function remove() {
+    if (!job || !window.confirm(`Delete the job ${job.name}?`)) return;
+    const done = await action.run(async () => { await api.deleteJob(job.id); return true; }, `${job.name} deleted.`);
+    if (done) { setSelectedId(""); await afterChange(); }
+  }
+
+  if (dialog && job) return <JobNameDialog title={dialog === "copy" ? `Copy ${job.name}` : `Rename ${job.name}`} start={dialog === "copy" ? `${job.name} (copy)` : job.name}
+    note={dialog === "copy" ? "The new job starts with the same tick boxes. Change them after it is made." : undefined}
+    onClose={() => setDialog(null)}
+    onSave={async (name) => {
+      const result = dialog === "copy" ? await api.copyJob(job.id, name) : await api.renameJob(job.id, name);
+      setDialog(null);
+      action.setError(null);
+      action.setNotice(dialog === "copy" ? `${name} made. Change its tick boxes below.` : "Job renamed.");
+      await afterChange(result.id);
+    }} />;
+
+  function setLevel(parts: FeaturePart[], shows: string[], level: Level, fullOnly: string[] = []) {
+    const next = new Set(current);
+    for (const key of shows) if (level === "none" || (level === "see" && fullOnly.includes(key))) next.delete(key); else next.add(key);
+    for (const part of parts) for (const act of part.actions) {
+      const key = `${part.resource}.${act}`;
+      if (level === "full" || (level === "see" && act === "view")) next.add(key); else next.delete(key);
+    }
+    setDraft(next);
+  }
+  const toggleShow = (key: string, on: boolean) => { const next = new Set(current); if (on) next.add(key); else next.delete(key); setDraft(next); };
+
+  function tabRow(module: ModuleName, item: FeatureTab, word: string, inner = false): ReactNode {
+    const id = `${module}:${item.key}`;
+    const showKey = tabShowKey(item);
+    const shown = canSeeTab(item, draftCan);
+    const baseOk = item.see.length === 0 || item.see.some(draftCan);
+    const fixed = !showKey && item.see.length <= 1;
+    const subs = item.subs ?? [];
+    const chips = item.parts.filter((part) => !part.company).map((part) => ({ part, acts: actionOrder.filter((act) => part.actions.includes(act) && !(act === "view" && `${part.resource}.view` === showKey)) })).filter((row) => row.acts.length > 0);
+    const keys = [...new Set(tabKeys(item))].filter((key) => key !== showKey);
+    const onCount = keys.filter((key) => current.has(key)).length;
+    const hasInner = chips.length > 0 || subs.length > 0;
+    const isOpen = expanded.has(id);
+    const showOn = item.show ? current.has(showKey ?? "") : shown;
+    return <div key={id} className={inner ? "rounded-lg border border-slate-200 bg-white" : ""}>
+      <div className={`flex flex-wrap items-center justify-between gap-2 ${inner ? "px-3 py-1.5" : "px-4 py-1.5"}`}>
+        <button type="button" disabled={!hasInner} aria-expanded={hasInner ? isOpen : undefined} onClick={() => flip(id)} className="flex min-h-9 min-w-0 flex-1 items-center gap-2 text-left disabled:cursor-default">
+          {hasInner ? isOpen ? <ChevronDown size={15} className="shrink-0 text-slate-500" /> : <ChevronRight size={15} className="shrink-0 text-slate-500" /> : <span className="w-[15px] shrink-0" />}
+          <span className="text-sm font-semibold text-slate-800">{item.label} {word}</span>
+          {item.show && !baseOk && <span className="text-xs text-amber-700">turn on See first</span>}
+          {fixed && <span className="text-xs text-slate-500">{item.note ?? "Everyone has this."}</span>}
+          {!showKey && !fixed && <span className={`text-xs ${shown ? "text-emerald-700" : "text-slate-500"}`}>{shown ? "shows" : "hidden"} · shows when any See inside is on</span>}
+          {keys.length > 0 && <span className="text-xs text-slate-500">· {onCount} of {keys.length} inside on</span>}
+        </button>
+        {showKey && <JobSwitch label="Show" on={showOn} onClick={() => {
+          if (item.show) toggleShow(showKey, !showOn); else toggle(showKey.slice(0, showKey.lastIndexOf(".")), "view", !showOn);
+        }} />}
+      </div>
+      {hasInner && isOpen && <div className="grid gap-2 border-t border-slate-100 bg-slate-50/60 py-2 pl-10 pr-4">
+        {chips.map(({ part, acts }) => <div key={part.resource + part.label} className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-sm text-slate-600">{part.label}{part.linked && partHome.has(part.resource) && <small className="block text-xs text-slate-500">Same switch as {partHome.get(part.resource)}</small>}</span>
+          <span className="flex flex-wrap gap-1.5">{acts.map((act) => <JobSwitch key={act} label={actionLabels[act]} on={current.has(`${part.resource}.${act}`)} onClick={() => toggle(part.resource, act, !current.has(`${part.resource}.${act}`))} />)}</span>
+        </div>)}
+        {subs.length > 0 && <div className="grid gap-1.5">
+          <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Tabs inside</span>
+          {subs.map((sub) => tabRow(module, sub, "tab", true))}
+        </div>}
+      </div>}
+    </div>;
+  }
+
+  return <div className="grid gap-4 p-4">
+    <Notice error={action.error ?? jobs.error} notice={action.notice} onClose={action.clear} />
+    {jobs.loading && !jobs.data.length ? <Empty>Loading…</Empty> : !job ? <Empty>No jobs yet.</Empty> : <>
+      <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+        <label className="grid gap-1.5 text-sm font-semibold text-slate-700">Job
+          <select value={job.id} onChange={(event) => pick(event.target.value)} className={`${inputClass} max-w-md text-base`}>
+            {jobs.data.map((item) => <option key={item.id} value={item.id}>{item.name} — {item.people} {item.people === 1 ? "person" : "people"}{item.system ? "" : " (copy)"}{item.changed ? " · changed" : ""}</option>)}
+          </select>
+        </label>
+        <p className="text-sm text-slate-600">{job.people} {job.people === 1 ? "person has" : "people have"} this job on {job.projects} {job.projects === 1 ? "project" : "projects"}. Changes apply to all of them.{job.changed ? " This job is changed from the standard settings." : ""}</p>
+        <div className="flex flex-wrap gap-2">
+          {onPreview && !previewing && <button type="button" className={primaryButtonClass} disabled={!hasProject || changeCount > 0}
+            title={!hasProject ? "Choose a project at the top first" : changeCount > 0 ? "Save or undo your changes first" : undefined}
+            onClick={() => onPreview({ key: job.key, name: job.name, permissions: job.permissions })}><Eye size={16} />See as this job</button>}
+          <button type="button" className={secondaryButtonClass} disabled={action.busy} onClick={() => setDialog("copy")}><Copy size={16} />Copy</button>
+          {!job.system && <button type="button" className={secondaryButtonClass} disabled={action.busy} onClick={() => setDialog("rename")}>Rename</button>}
+          {job.system && job.changed && <button type="button" className={secondaryButtonClass} disabled={action.busy || changeCount > 0} onClick={() => void reset()}><RotateCcw size={16} />Reset</button>}
+          <button type="button" className={secondaryButtonClass} onClick={() => setShowHistory((value) => !value)}><History size={16} />{showHistory ? "Hide history" : "History"}</button>
+          {!job.system && job.people === 0 && <button type="button" className={dangerButtonClass} disabled={action.busy} onClick={() => void remove()}><Trash2 size={16} />Delete</button>}
+        </div>
+      </div>
+      {showHistory && <JobHistory roleId={job.id} key={`${job.id}:${job.permissions.join(",")}:${job.name}`} />}
+      {changeCount > 0 && <div className="sticky top-2 z-10 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 shadow-sm">
+        <span className="font-semibold">{changeCount} {changeCount === 1 ? "change" : "changes"} not saved yet</span>
+        <span className="flex gap-2"><button type="button" className={secondaryButtonClass} onClick={() => setDraft(null)}>Undo</button><button type="button" className={primaryButtonClass} disabled={action.busy} onClick={() => void save()}>{action.busy ? "Saving…" : "Save changes"}</button></span>
+      </div>}
+      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <div role="tablist" aria-label="Areas" className="flex overflow-x-auto overflow-y-hidden bg-slate-50 shadow-[inset_0_-1px_0_#e2e8f0]">{jobAreas.map((item) => {
+          const pagesIn = jobPages.filter((page) => item.modules.includes(page.module));
+          const opened = pagesIn.filter((page) => page.alwaysOpen || canOpenModule(page.module, draftCan)).length;
+          const on = item.name === area;
+          return <button key={item.name} type="button" role="tab" aria-selected={on} onClick={() => setArea(item.name)}
+            className={`inline-flex min-h-12 shrink-0 items-center gap-2 border-b-[3px] px-4 text-sm font-semibold ${on ? "border-[#173b63] bg-white text-[#173b63]" : "border-transparent text-slate-600 hover:text-slate-900"}`}>
+            {item.name}<span className={`rounded-full px-2 py-0.5 text-xs ${on ? "bg-[#173b63]/10" : "bg-slate-200/70"}`}>{opened}/{pagesIn.length}</span>
+          </button>;
+        })}</div>
+        <div className="grid gap-2 p-4">
+          {areaPages.length > 1 && <button type="button" className="justify-self-end text-sm font-semibold text-blue-700 hover:underline" onClick={() => setExpanded((list) => { const next = new Set(list); for (const page of areaPages) { if (allOpen) next.delete(page.module); else next.add(page.module); } return next; })}>{allOpen ? "Close all" : "Open all"}</button>}
+          {areaPages.map((page) => {
+          const rows = page.tabs.flatMap((item) => [item, ...(item.subs ?? [])]);
+          const parts = rows.flatMap((item) => item.parts.filter((part) => !part.linked));
+          const shows = rows.flatMap((item) => item.show ? [item.show] : []);
+          const fullOnly = rows.flatMap((item) => item.show && item.fullOnly ? [item.show] : []);
+          const keys = [...new Set([...parts.flatMap((part) => part.actions.map((act) => `${part.resource}.${act}`)), ...shows])];
+          const onCount = keys.filter((key) => current.has(key)).length;
+          const level: Level | null = keys.length === 0 ? null : onCount === 0 ? "none" : onCount === keys.length ? "full"
+            : shows.every((key) => current.has(key) === !fullOnly.includes(key)) && parts.every((part) => part.actions.every((act) => current.has(`${part.resource}.${act}`) === (act === "view"))) ? "see" : null;
+          const opens = page.alwaysOpen || canOpenModule(page.module, draftCan);
+          const isOpen = !page.levelsOnly && expanded.has(page.module);
+          const onItems = keys.filter((key) => current.has(key)).length;
+          return <section key={page.module} className={`overflow-hidden rounded-xl border ${isOpen ? "border-[#173b63]/30" : "border-slate-200"}`}>
+            <div className={`flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 ${isOpen ? "bg-slate-50" : "bg-white"}`}>
+              <button type="button" disabled={page.levelsOnly} aria-expanded={page.levelsOnly ? undefined : isOpen} onClick={() => flip(page.module)} className="flex min-h-10 min-w-0 flex-1 flex-wrap items-center gap-x-2 text-left disabled:cursor-default">
+                {page.levelsOnly ? null : isOpen ? <ChevronDown size={17} className="shrink-0 text-slate-500" /> : <ChevronRight size={17} className="shrink-0 text-slate-500" />}
+                <span className="font-semibold text-slate-900">{moduleTitles[page.module]}</span>
+                <span className={`text-xs ${opens ? "text-emerald-700" : "text-slate-500"}`}>{page.levelsOnly ? levelHint[level ?? "mixed"] : <>{page.alwaysOpen ? "Everyone has this" : opens ? "Shows in menu" : "Hidden from menu"}{keys.length > 0 ? ` · ${onItems} of ${keys.length} on` : ""}</>}</span>
+              </button>
+              {keys.length > 0 && <div role="group" aria-label={`${moduleTitles[page.module]} quick choice`} className="flex overflow-hidden rounded-lg border border-slate-300 bg-white text-xs font-semibold">
+                {levels.map(([value, label]) => <button key={value} type="button" aria-pressed={level === value} onClick={() => setLevel(parts, shows, value, fullOnly)}
+                  className={`min-h-8 px-2.5 ${value !== "none" ? "border-l border-slate-300" : ""} ${level === value ? "bg-[#173b63] text-white" : "text-slate-700 hover:bg-slate-100"}`}>{label}</button>)}
+              </div>}
+            </div>
+            {isOpen && <div className="divide-y divide-slate-100 border-t border-slate-100">{page.tabs.map((item) => tabRow(page.module, item, "tab"))}</div>}
+          </section>;
+        })}
+        </div>
+      </div>
+    </>}
+  </div>;
+}
+
+function tabKeys(item: FeatureTab): string[] {
+  return [...item.parts.filter((part) => !part.company).flatMap((part) => part.actions.map((act) => `${part.resource}.${act}`)), ...(item.show ? [item.show] : []), ...(item.subs ?? []).flatMap(tabKeys)];
+}
+
+function tabShowKey(item: { show?: string; see: string[]; parts: FeaturePart[] }) {
+  if (item.show) return item.show;
+  const own = item.parts.filter((part) => !part.company && part.actions.includes("view")).map((part) => `${part.resource}.view`);
+  if (item.see.length === 1 && own.includes(item.see[0])) return item.see[0];
+  if (item.see.length === 0 && own.length > 0) return own[0];
+  return null;
+}
+
+function JobSwitch({ label, on, onClick }: { label: string; on: boolean; onClick: () => void }) {
+  return <button type="button" aria-pressed={on} onClick={onClick}
+    className={`inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3 text-sm font-semibold transition ${on ? "border-emerald-600 bg-emerald-600 text-white" : "border-slate-300 bg-white text-slate-500 hover:border-slate-400"}`}>
+    <span className={`size-2 rounded-full ${on ? "bg-white" : "bg-slate-300"}`} />{label}
+  </button>;
+}
+
+function JobNameDialog({ title, start, note, onClose, onSave }: { title: string; start: string; note?: string; onClose: () => void; onSave: (name: string) => Promise<void> }) {
+  const [name, setName] = useState(start);
+  const action = useAction();
+  return <Dialog inline title={title} onClose={onClose} onSubmit={(event) => { event.preventDefault(); void action.run(() => onSave(name.trim())); }} busy={action.busy} error={action.error}>
+    <label className={labelClass}><span>Job name<Req /></span><input required minLength={2} maxLength={80} value={name} onChange={(event) => setName(event.target.value)} className={inputClass} /></label>
+    {note && <p className="text-sm text-slate-600">{note}</p>}
+  </Dialog>;
+}
+
+function JobHistory({ roleId }: { roleId: string }) {
+  const history = useLoader(() => api.listJobChanges(roleId), [roleId], [] as JobChange[]);
+  if (history.loading && !history.data.length) return <Empty>Loading…</Empty>;
+  return <RowsTable rows={history.data} empty="No changes yet." columns={[
+    { label: "When", render: (row) => new Date(row.created_at).toLocaleString() },
+    { label: "Who", render: (row) => row.changed_by || "—" },
+    { label: "What", render: (row) => <span className="font-semibold">{row.change}{row.note ? <span className="font-normal text-slate-600"> · {row.note}</span> : null}</span> },
+    { label: "Details", render: (row) => row.change === "Copied" ? `${row.added.length} tick boxes copied` : <span className="grid gap-0.5 text-xs">
+      {row.added.map((key) => <span key={`+${key}`} className="text-emerald-700">+ {permissionName(key)}</span>)}
+      {row.removed.map((key) => <span key={`-${key}`} className="text-red-700">− {permissionName(key)}</span>)}
+    </span> }
+  ]} />;
 }

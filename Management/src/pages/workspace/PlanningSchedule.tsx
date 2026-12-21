@@ -3,6 +3,7 @@ import { ArrowRight, CalendarDays, Check, ClipboardList, Clock, FileSpreadsheet,
 import { ImportPage, findBy, toDate, toNumber, type ImportRow } from "./modules/importer";
 import { api, ApiError, HOLD_POINT_TYPES, LINK_TYPE_LABELS, type ActivityInput, type ActivityRecord, type ActivityResource, type ActivityResourceType, type HoldPointInput, type LinkType, type TreeRecord } from "../../lib/api";
 import { suggestWbs } from "../../lib/wbs-match";
+import { allowedTabs } from "./modules/features";
 import { useRefs } from "./modules/refs";
 import { ApplySequenceDialog, BlockerList, ReadinessToggle, useExpanded } from "./modules/readiness";
 const ScheduleTimeline = lazy(() => import("./modules/timeline").then((module) => ({ default: module.ScheduleTimeline })));
@@ -181,7 +182,7 @@ export function PlanningSchedule({ projectLabel, selectedProjectId, can }: Modul
     <Notice error={action.error ?? schedule.error ?? register.error} notice={action.notice} onClose={action.clear} />
     {schedule.data?.warning && <Notice error={schedule.data.warning} />}
     {!selectedProjectId ? <Panel title="Schedule" icon={CalendarDays}><Empty>Select a project first.</Empty></Panel> : <>
-      <section className="rounded-xl border border-slate-200 bg-white"><TabBar tabs={views} active={view} onChange={setView} counts={{ [views[2]]: schedule.data?.links.length ?? 0 }} /></section>
+      <section className="rounded-xl border border-slate-200 bg-white"><TabBar tabs={views.filter((item) => allowedTabs("Planning & Schedule", can).includes(item))} active={view} onChange={setView} counts={{ [views[2]]: schedule.data?.links.length ?? 0 }} /></section>
 
       {view === views[0] && <Panel title="Activities" icon={ClipboardList}>
         <div className="grid gap-3 p-4">
@@ -531,7 +532,7 @@ export function ActivityDialog({ projectId, editing, canEdit, canDelete = false,
         <label className={labelClass}>Actually finished<input type="date" max={today()} min={form.actual_start || undefined} disabled={!form.actual_start} value={form.actual_finish} onChange={(event) => set("actual_finish")(event.target.value)} className={inputClass} /></label>
         <label className={labelClass}>% done<input type="number" inputMode="numeric" min={0} max={100} disabled={fromWorkOrders || form.status === "Completed"} value={form.status === "Completed" && !fromWorkOrders ? "100" : form.percent_complete} onChange={(event) => set("percent_complete")(event.target.value)} className={inputClass} /></label>
       </div>
-      <p className="text-sm text-slate-600">Choosing In progress fills in today as the start; Completed fills in the finish.</p>
+      <p className="text-sm text-slate-600">Choosing In progress fills in today as the start; Completed fills in the finish.{fromWorkOrders ? " % done comes from the quantities in approved daily reports for its work orders." : " Once a work order is linked, % done comes from daily reports instead."}</p>
     </> },
     { label: "People & resources", content: <>
         <div className="grid gap-4 sm:grid-cols-2">
@@ -541,6 +542,7 @@ export function ActivityDialog({ projectId, editing, canEdit, canDelete = false,
         </div>
         <div className="grid gap-3">
           <p className="text-sm font-semibold text-slate-700">Planned resources</p>
+          {resources.some((row) => row.resource_type === "material") && <p className="text-sm text-slate-600">Materials picked from the list go into Materials → What to order, needed on the start date. Enter the quantity in the material's own unit.</p>}
           {resources.map((row, index) => <div key={index} className="grid gap-2 rounded-lg border border-slate-200 bg-white p-3 sm:grid-cols-[110px_1fr_110px_110px_auto] sm:items-center">
             <span className="text-sm font-semibold text-slate-700">{resourceTypes.find((type) => type.value === row.resource_type)?.label}</span>
             {optionsFor(row.resource_type).length > 0

@@ -51,5 +51,7 @@ export interface ModulePageProps {
   settingsTab?: string;
   settingsRequest?: number;
   userEmail?: string;
+  previewJob?: string | null;
+  onPreviewJob?: (job: { key: string; name: string; permissions: string[] } | null) => void;
   user?: AuthUser | null;
 }

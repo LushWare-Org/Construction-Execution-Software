@@ -16,7 +16,7 @@ export function goTo(onNavigate: (module: ModuleName) => void, module: ModuleNam
   onNavigate(module);
 }
 
-export function RoleTour({ roleKey, roleName, onNavigate, onClose }: { roleKey: string; roleName?: string | null; onNavigate: (module: ModuleName) => void; onClose?: () => void }) {
+export function RoleTour({ roleKey, roleName, onNavigate, onClose, compact = false }: { roleKey: string; roleName?: string | null; onNavigate: (module: ModuleName) => void; onClose?: () => void; compact?: boolean }) {
   const tour = roleTours[roleKey] ?? roleTours.viewer;
   return <section aria-label="Getting started" className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4">
     <div className="flex items-start justify-between gap-3">
@@ -26,7 +26,7 @@ export function RoleTour({ roleKey, roleName, onNavigate, onClose }: { roleKey: 
       </div>
       {onClose && <button type="button" onClick={onClose} className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold text-slate-700 hover:bg-emerald-100"><X size={14} />Hide</button>}
     </div>
-    <ol className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">{tour.steps.map((step, index) => <li key={step.text}>
+    <ol className={`mt-3 grid gap-2 ${compact ? "" : "sm:grid-cols-2 xl:grid-cols-3"}`}>{tour.steps.map((step, index) => <li key={step.text}>
       <button type="button" onClick={() => goTo(onNavigate, step.module, step.memory)} className="flex min-h-11 w-full items-center gap-2.5 rounded-lg border border-emerald-200 bg-white px-3 py-2 text-left transition hover:border-emerald-400 hover:shadow-sm">
         <span className="grid size-6 shrink-0 place-items-center rounded-full bg-emerald-700 text-xs font-bold text-white">{index + 1}</span>
         <span className="min-w-0 flex-1 text-sm font-semibold text-slate-900">{step.text}</span>

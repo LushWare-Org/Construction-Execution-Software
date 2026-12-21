@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode, type SetStateAction } from "react";
 import { cache } from "../../../lib/cache";
 import { createPortal } from "react-dom";
-import { ArrowLeft, ArrowUpRight, Check, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Eye, Info, MapPin, Pencil, Plus, Search, Trash2, X } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Check, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Download, Eye, Info, MapPin, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { Can, OrderCommand, WorkOrder } from "./types";
 
@@ -28,7 +28,7 @@ export const secondaryButtonClass = "inline-flex min-h-10 items-center justify-c
 export const dangerButtonClass = "inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border border-red-200 bg-white px-4 text-sm font-semibold text-red-700 transition hover:bg-red-50 disabled:opacity-50";
 export const linkButtonClass = "text-sm font-semibold text-blue-700 hover:text-blue-900 hover:underline disabled:opacity-40";
 export const inputClass = "min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-normal text-slate-800 disabled:bg-slate-50 disabled:text-slate-500";
-export const labelClass = "grid gap-1.5 text-sm font-semibold text-slate-700";
+export const labelClass = "grid content-start gap-1.5 text-sm font-semibold text-slate-700";
 export const thClass = "whitespace-nowrap bg-slate-50 px-4 py-3 text-left text-xs font-semibold text-slate-600";
 export const tdClass = "px-4 py-3 text-sm text-slate-700";
 const tableHeadClass = "bg-slate-50 px-4 py-3 text-left text-xs font-semibold text-slate-600";
@@ -59,8 +59,8 @@ export function statusClass(status: string) {
   return "bg-slate-100 text-slate-600 ring-slate-500/10";
 }
 
-export function Panel({ title, icon: Icon, action, onAction, primaryAction = false, className = "", children }: { title: string; icon: LucideIcon; action?: string; onAction?: () => void; primaryAction?: boolean; className?: string; children: ReactNode }) {
-  return <section className={`${panelClass} ${className}`}><div className="flex min-h-12 flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-[#193d68] to-[#15365e] px-4 py-2.5 text-white"><h2 className="flex min-w-0 items-center gap-2 font-display text-base font-bold"><Icon size={17} className="shrink-0 text-white/80" /><span className="truncate">{title}</span></h2>{action && <button type="button" onClick={onAction} className={primaryAction ? "inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg bg-white px-3.5 text-sm font-semibold text-[#173b63] transition hover:bg-blue-50" : "inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg px-3 text-sm font-semibold text-blue-100 hover:bg-white/10"}>{primaryAction && <Plus size={16} />}{action}{!primaryAction && <ArrowUpRight size={15} />}</button>}</div>{children}</section>;
+export function Panel({ title, icon: Icon, action, onAction, primaryAction = false, download, downloadLabel = "Download for Excel", className = "", children }: { title: string; icon: LucideIcon; action?: string; onAction?: () => void; primaryAction?: boolean; download?: string; downloadLabel?: string; className?: string; children: ReactNode }) {
+  return <section className={`${panelClass} ${className}`}><div className="flex min-h-12 flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-[#193d68] to-[#15365e] px-4 py-2.5 text-white"><h2 className="flex min-w-0 items-center gap-2 font-display text-base font-bold"><Icon size={17} className="shrink-0 text-white/80" /><span className="truncate">{title}</span></h2>{(action || download) && <div className="flex shrink-0 flex-wrap items-center gap-2">{download && <a href={download} className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg border border-white/30 px-3 text-sm font-semibold text-white hover:bg-white/10"><Download size={15} />{downloadLabel}</a>}{action && <button type="button" onClick={onAction} className={primaryAction ? "inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg bg-white px-3.5 text-sm font-semibold text-[#173b63] transition hover:bg-blue-50" : "inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg px-3 text-sm font-semibold text-blue-100 hover:bg-white/10"}>{primaryAction && <Plus size={16} />}{action}{!primaryAction && <ArrowUpRight size={15} />}</button>}</div>}</div>{children}</section>;
 }
 
 export const PAGE_SIZES = [10, 15, 25, 50, 100];
@@ -197,8 +197,8 @@ export function TableToolbar({ search, onSearch, placeholder, filterValue, onFil
 export function ContextItem({ label, value }: { label: string; value: string }) { return <div className="min-w-0"><small className="block text-xs font-medium text-slate-600">{label}</small><strong className="mt-1 block truncate text-sm text-slate-800">{value}</strong></div>; }
 export function CostRow({ label, value, strong = false }: { label: string; value: string; strong?: boolean }) { return <div className={`flex items-center justify-between gap-3 border-b border-slate-100 py-2.5 text-sm ${strong ? "font-bold text-slate-900" : "text-slate-600"}`}><span>{label}</span><strong className="text-slate-900">{value}</strong></div>; }
 
-export function ModuleFrame({ title, description, action, onAction, children }: { title: string; description?: string; projectLabel: string; action?: string; onAction?: () => void; connected?: boolean; children: ReactNode }) {
-  return <div className="space-y-5"><div className="flex flex-wrap items-start justify-between gap-4"><div className="min-w-0"><h1 className="font-display text-2xl font-bold text-[#173b63]">{title}</h1>{description && <p className="mt-1 max-w-3xl text-sm text-slate-600">{description}</p>}</div>{action && onAction && <button type="button" className={primaryButtonClass} onClick={onAction}><Plus size={18} />{action}</button>}</div>{children}</div>;
+export function ModuleFrame({ title, description, action, onAction, download, downloadLabel = "Download for Excel", children }: { title: string; description?: string; projectLabel: string; action?: string; onAction?: () => void; download?: string; downloadLabel?: string; connected?: boolean; children: ReactNode }) {
+  return <div className="space-y-5"><div className="flex flex-wrap items-start justify-between gap-4"><div className="min-w-0"><h1 className="font-display text-2xl font-bold text-[#173b63]">{title}</h1>{description && <p className="mt-1 max-w-3xl text-sm text-slate-600">{description}</p>}</div>{((action && onAction) || download) && <div className="flex flex-wrap gap-2">{download && <a href={download} className={secondaryButtonClass}><Download size={16} />{downloadLabel}</a>}{action && onAction && <button type="button" className={primaryButtonClass} onClick={onAction}><Plus size={18} />{action}</button>}</div>}</div>{children}</div>;
 }
 
 export function Notice({ error, notice, onClose }: { error?: string | null; notice?: string | null; onClose?: () => void }) {
@@ -217,17 +217,14 @@ export function Empty({ children }: { children: ReactNode }) {
 export function Dialog({ title, onClose, onSubmit, submitLabel = "Save", busy = false, wide = false, inline = false, error, children }: { title: string; eyebrow?: string; onClose: () => void; onSubmit: (event: FormEvent) => void; submitLabel?: string; busy?: boolean; wide?: boolean; inline?: boolean; error?: string | null; children: ReactNode }) {
   useEffect(() => { if (inline) window.scrollTo({ top: 0 }); }, [inline]);
   const actions = <div className="flex flex-wrap justify-end gap-2"><button type="button" className={secondaryButtonClass} onClick={onClose}>Cancel</button><button type="submit" disabled={busy} className={primaryButtonClass}><Check size={18} />{busy ? "Saving…" : submitLabel}</button></div>;
-  if (inline) return <form onSubmit={onSubmit} className="grid gap-5 rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-    <div className="flex flex-wrap items-start justify-between gap-4">
-      <div>
-        <button type="button" onClick={onClose} className={`${linkButtonClass} inline-flex min-h-10 items-center gap-1.5`}><ArrowLeft size={16} />Back</button>
-        <h2 className="mt-1 font-display text-2xl font-bold text-[#173b63]">{title}</h2>
-      </div>
-      {actions}
+  if (inline) return <form onSubmit={onSubmit} className="grid gap-5 rounded-xl border border-slate-200 bg-white px-6 pt-5 shadow-sm">
+    <div>
+      <button type="button" onClick={onClose} className={`${linkButtonClass} inline-flex min-h-9 items-center gap-1.5`}><ArrowLeft size={16} />Back</button>
+      <h2 className="mt-1 font-display text-2xl font-bold text-[#173b63]">{title}</h2>
     </div>
     {error && <Notice error={error} />}
     {children}
-    <div className="border-t border-slate-100 pt-4">{actions}</div>
+    <div className="sticky bottom-0 z-10 -mx-6 rounded-b-xl border-t border-slate-200 bg-white/95 px-6 py-3 backdrop-blur">{actions}</div>
   </form>;
   return <div className="fixed inset-0 z-30 grid place-items-center overflow-y-auto bg-slate-950/50 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }} onKeyDown={(event) => { if (event.key === "Escape") onClose(); }}>
     <form role="dialog" aria-modal="true" aria-label={title} onSubmit={onSubmit} className={`relative grid w-full gap-5 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl sm:p-7 ${wide ? "max-w-4xl" : "max-w-lg"}`}>
@@ -295,9 +292,9 @@ export function FormTabs({ tabs, wide = false, steps = true, active: controlled,
     requestAnimationFrame(() => { field.reportValidity(); jumped.current = false; });
   }
   return <div ref={box} className={`grid scroll-mt-4 gap-4 ${wide ? "" : "max-w-4xl"}`} onInvalidCapture={onInvalid}>
-    <div role="tablist" className="flex gap-1 overflow-x-auto border-b border-slate-200">{shown.map((tab, index) => {
+    <div role="tablist" className="flex gap-1 overflow-x-auto overflow-y-hidden shadow-[inset_0_-1px_0_#e2e8f0]">{shown.map((tab, index) => {
       const on = index === current;
-      return <button key={tab.label} type="button" role="tab" aria-selected={on} onClick={() => go(index)} className={`-mb-px inline-flex min-h-10 shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3 text-sm font-semibold transition ${on ? "border-[#173b63] text-[#173b63]" : "border-transparent text-slate-600 hover:text-slate-900"}`}>
+      return <button key={tab.label} type="button" role="tab" aria-selected={on} onClick={() => go(index)} className={`inline-flex min-h-11 shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3 text-sm font-semibold transition ${on ? "border-[#173b63] text-[#173b63]" : "border-transparent text-slate-600 hover:text-slate-900"}`}>
         {steps && <span className={`grid size-5 place-items-center rounded-full text-[11px] font-bold ${on ? "bg-[#173b63] text-white" : "bg-slate-200 text-slate-700"}`}>{index + 1}</span>}
         {tab.label}{tab.required && <Req />}{tab.count !== undefined && <span className={`rounded-full px-1.5 text-xs ${tab.alert && tab.count > 0 ? "bg-rose-100 text-rose-700" : "bg-slate-100 text-slate-600"}`}>{tab.count}</span>}
       </button>;
@@ -308,7 +305,7 @@ export function FormTabs({ tabs, wide = false, steps = true, active: controlled,
     </div>)}
     {steps && shown.length > 1 && <div className="flex items-center justify-between gap-3">
       {current > 0 ? <button type="button" onClick={() => go(current - 1)} className={secondaryButtonClass}><ChevronLeft size={16} />Back</button> : shown.some((tab) => tab.required) ? <span className="text-xs text-slate-500"><Req /> needed to save</span> : <span />}
-      {current < shown.length - 1 && <button type="button" onClick={next} className={primaryButtonClass}>Next: {shown[current + 1].label}<ChevronRight size={16} /></button>}
+      {current < shown.length - 1 && <button type="button" onClick={next} className={secondaryButtonClass}>Next: {shown[current + 1].label}<ChevronRight size={16} /></button>}
     </div>}
   </div>;
 }
@@ -465,7 +462,7 @@ export function ViewOverlay({ children }: { children: ReactNode }) {
 export const iconButtonClass = "grid size-9 shrink-0 place-items-center rounded-lg border border-slate-300 text-slate-700 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700";
 
 export function RowActions({ onView, onEdit, children }: { onView: () => void; onEdit?: () => void; children?: ReactNode }) {
-  return <div className="flex flex-wrap justify-end gap-2" onClick={(event) => event.stopPropagation()}>
+  return <div className="flex flex-wrap justify-end gap-2 md:flex-nowrap md:whitespace-nowrap" onClick={(event) => event.stopPropagation()}>
     <button type="button" className={iconButtonClass} title="View" aria-label="View" onClick={onView}><Eye size={16} /></button>
     {onEdit && <button type="button" className={iconButtonClass} title="Edit" aria-label="Edit" onClick={onEdit}><Pencil size={15} /></button>}
     {children}

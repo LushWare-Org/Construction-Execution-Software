@@ -78,6 +78,14 @@ function errorResponse(error: unknown, reply: FastifyReply) {
 }
 
 const crewMembersSchema = z.object({ worker_ids: z.array(z.uuid()).max(500) });
+const supplierLinksSchema = z.object({ suppliers: z.array(z.object({
+  supplier_id: z.uuid(),
+  lead_time_days: z.number().int().min(0).max(365),
+  rate: z.number().nonnegative().nullable().optional(),
+  preferred: z.boolean()
+})).max(50) })
+  .refine((value) => new Set(value.suppliers.map((link) => link.supplier_id)).size === value.suppliers.length, "Each supplier can only be listed once")
+  .refine((value) => value.suppliers.filter((link) => link.preferred).length <= 1, "Only one supplier can be the usual one");
 
 export function registerCompanyRoutes(service: Service) {
   const { app, db, companyContext } = service;
@@ -117,6 +125,64 @@ export function registerCompanyRoutes(service: Service) {
       db.crewMember.createMany({ data: workerIds.map((worker_id) => ({ crew_id: params.data.id, worker_id })), skipDuplicates: true })
     ]);
     return db.$queryRaw(Prisma.sql`select crew_id, worker_id, role from public.crew_members where crew_id = ${params.data.id}::uuid`);
+  });
+
+  app.get("/company/people", async (request, reply) => {
+    const userId = request.user?.id;
+    if (!userId) return reply.code(401).send({ error: "Missing user context" });
+    if (!await canReadCompanyLists(userId)) return reply.code(403).send({ error: "Insufficient company permissions" });
+    return db.$queryRaw(Prisma.sql`
+      select worker.id as worker_id, worker.user_id, login.email, login.is_active as login_active,
+        coalesce((
+          select json_agg(json_build_object('project_id', project.id, 'project_name', project.name, 'job', role.name) order by project.name)
+          from public.projects project
+          left join public.project_memberships membership on membership.project_id = project.id and membership.user_id = worker.user_id
+          left join public.roles role on role.id = membership.role_id
+          where membership.id is not null or exists (
+            select 1 from public.project_resource_assignments assignment
+            where assignment.project_id = project.id and assignment.resource_type = 'worker' and assignment.resource_id = worker.id and assignment.active
+          )
+        ), '[]'::json) as projects
+      from public.company_workers worker
+      left join public.users login on login.id = worker.user_id
+    `);
+  });
+
+  app.get("/company/supplier-materials", async (request, reply) => {
+    const userId = request.user?.id;
+    if (!userId) return reply.code(401).send({ error: "Missing user context" });
+    if (!await canReadCompanyLists(userId)) return reply.code(403).send({ error: "Insufficient company permissions" });
+    return db.$queryRaw(Prisma.sql`
+      select link.supplier_id, link.material_id, link.lead_time_days, link.rate::float8 as rate, link.preferred, supplier.name as supplier_name
+      from public.supplier_materials link
+      join public.company_suppliers supplier on supplier.id = link.supplier_id
+      order by link.material_id, link.preferred desc, link.lead_time_days
+    `);
+  });
+
+  app.put("/company/materials/:id/suppliers", async (request, reply) => {
+    const context = await companyContext(request, reply, "company_resources.edit");
+    if (!context) return;
+    const params = z.object({ id: z.uuid() }).safeParse(request.params);
+    const parsed = supplierLinksSchema.safeParse(request.body);
+    if (!params.success || !parsed.success) return reply.code(400).send({ error: parsed.success ? "Invalid material" : parsed.error.issues[0]?.message ?? "Invalid suppliers" });
+    const material = await db.material.findUnique({ where: { id: params.data.id }, select: { id: true } });
+    if (!material) return reply.code(404).send({ error: "Material not found" });
+    const links = parsed.data.suppliers;
+    const found = await db.companySupplier.count({ where: { id: { in: links.map((link) => link.supplier_id) } } });
+    if (found !== links.length) return reply.code(400).send({ error: "One or more suppliers were not found" });
+    await db.$transaction([
+      db.$executeRaw(Prisma.sql`delete from public.supplier_materials where material_id = ${params.data.id}::uuid`),
+      ...links.map((link) => db.$executeRaw(Prisma.sql`
+        insert into public.supplier_materials (supplier_id, material_id, lead_time_days, rate, preferred)
+        values (${link.supplier_id}::uuid, ${params.data.id}::uuid, ${link.lead_time_days}, ${link.rate ?? null}, ${link.preferred})
+      `))
+    ]);
+    return db.$queryRaw(Prisma.sql`
+      select link.supplier_id, link.material_id, link.lead_time_days, link.rate::float8 as rate, link.preferred, supplier.name as supplier_name
+      from public.supplier_materials link join public.company_suppliers supplier on supplier.id = link.supplier_id
+      where link.material_id = ${params.data.id}::uuid order by link.preferred desc, link.lead_time_days
+    `);
   });
 
   app.get("/company/:resource", async (request, reply) => {

@@ -8,7 +8,6 @@ import { StatusPill } from "./entity/format";
 const reportRows: Array<{ module: string; entity: EntityKey }> = [
   { module: "Planning & Schedule", entity: "schedule_activities" },
   { module: "Materials & Procurement", entity: "purchase_orders" },
-  { module: "Equipment", entity: "service_records" },
   { module: "Quality & Inspections", entity: "inspections" },
   { module: "Site Coordination", entity: "site_issues" },
   { module: "Help & Support", entity: "support_requests" }

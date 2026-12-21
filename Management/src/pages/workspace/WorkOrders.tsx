@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { ArrowRight, CalendarDays, ClipboardList, Pencil, ShieldAlert, Wallet } from "lucide-react";
 import { api, entityApi, type ActivityRecord, type DailyLog, type EntityRecord, type Row } from "../../lib/api";
 import { BlockerList, ReadinessToggle, useExpanded } from "./modules/readiness";
+import { allowedTabs } from "./modules/features";
 import { useRefs } from "./modules/refs";
 import {
   DetailGrid, DetailPage, FormTabs, ProgressBar, ViewCard, orderActions, primaryButtonClass, remember, takeRemembered,
@@ -21,7 +22,7 @@ export function WorkOrders({ projectLabel, selectedProjectId, orders, search, on
   const count = (status: string) => orders.filter((order) => order.status === status).length;
   const [adding, setAdding] = useState(false);
   const [addedNotice, setAddedNotice] = useState<string | null>(null);
-  const openConstraints = useLoader(() => selectedProjectId ? api.listConstraints(selectedProjectId) : Promise.resolve([] as Row[]), [selectedProjectId], [] as Row[]);
+  const openConstraints = useLoader(() => selectedProjectId && can("work_constraints.view") ? api.listConstraints(selectedProjectId) : Promise.resolve([] as Row[]), [selectedProjectId], [] as Row[]);
   const activities = useLoader(() => selectedProjectId && can("schedule_activities.view") ? api.listActivities(selectedProjectId) : Promise.resolve([] as ActivityRecord[]), [selectedProjectId], [] as ActivityRecord[]);
   const activityById = new Map(activities.data.map((activity) => [activity.id, activity]));
   const expanded = useExpanded();
@@ -44,7 +45,7 @@ export function WorkOrders({ projectLabel, selectedProjectId, orders, search, on
     onBack={() => setViewing(null)} onEdit={() => { remember("workorders.view", shownOrder.code); onEditOrder(shownOrder); }} onCommand={onCommand} onNavigate={onNavigate}
     onAddBlocker={() => { setAddedNotice(null); setAdding(true); window.scrollTo({ top: 0 }); }} />;
   return <ModuleFrame title="Work orders" description="Jobs given to crews and how far along they are." projectLabel={projectLabel} action={can("work_orders.create") ? "New work order" : undefined} onAction={onCreateOrder}>
-    <section className="rounded-xl border border-slate-200 bg-white"><TabBar tabs={views} active={view} onChange={setView} counts={{ [views[1]]: openConstraints.data.filter((row) => row.status === "Open").length }} /></section>
+    <section className="rounded-xl border border-slate-200 bg-white"><TabBar tabs={views.filter((item) => allowedTabs("Work Orders", can).includes(item))} active={view} onChange={setView} counts={{ [views[1]]: openConstraints.data.filter((row) => row.status === "Open").length }} /></section>
     {view === views[0] && <Panel title="Work orders" icon={ClipboardList}>
       <div className="grid gap-3 p-4">
         <SearchToolbar value={search} onChange={onSearch} placeholder="Search by code, job, location or crew" />
@@ -127,12 +128,12 @@ function WorkOrderView({ projectId, order, activity, constraints, can, onBack, o
           <span className="flex items-center gap-2"><Pill>{log.status === "Submitted" ? "Waiting for approval" : log.status === "Rejected" ? "Sent back" : log.status}</Pill><ArrowRight size={14} className="text-slate-400" /></span>
         </button></li>)}</ul>}
       </Panel> },
-      { label: "Blockers", count: openBlockers, alert: true, content: <Panel title="What is stopping this work" icon={ShieldAlert} action={can("work_orders.edit") ? "Add a blocker" : undefined} onAction={onAddBlocker} primaryAction>
+      ...(!can("work_constraints.view") ? [] : [{ label: "Blockers", count: openBlockers, alert: true, content: <Panel title="What is stopping this work" icon={ShieldAlert} action={can("work_orders.edit") ? "Add a blocker" : undefined} onAction={onAddBlocker} primaryAction>
         {blockers.length === 0 ? <Empty>Nothing is stopping this work order.</Empty> : <ul className="divide-y divide-slate-100">{blockers.map((item) => <li key={String(item.id)} className="grid gap-1 px-4 py-3">
           <div className="flex items-start justify-between gap-3"><span className="text-sm font-semibold text-slate-900">{text(item.description)}</span>{item.status === "Open" ? <Pill tone="red">Open</Pill> : <Pill tone="green">Cleared</Pill>}</div>
           <small className="text-xs text-slate-600">{[constraintLabels[text(item.type)] ?? text(item.type), item.due_date ? `clear by ${day(item.due_date)}` : null, item.source_id ? `${item.source_entity === "inspections" ? "Inspection" : "Site issue"}: ${text(item.source_title)} · ${text(item.source_status)}` : null].filter(Boolean).join(" · ")}</small>
         </li>)}</ul>}
-      </Panel> }
+      </Panel> }])
     ]} />
   </DetailPage>;
 }

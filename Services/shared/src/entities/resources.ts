@@ -68,33 +68,5 @@ export const RESOURCES_ENTITIES = {
       { key: "absent", label: "Absent", type: "number", total: true },
       { key: "hours", label: "Hours worked", type: "number", total: true }
     ]
-  },
-  equipment: {
-    service: "resources", title: "Equipment", recordLabel: "equipment", path: "equipment", table: "equipment", model: "equipment",
-    labelKey: "name", secondaryKey: "description", deleteAccess: "manage",
-    statuses: [status("Operating", "green"), status("Idle", "amber"), status("Service due", "amber"), status("Under repair", "red"), status("Off hired", "slate")],
-    fields: [
-      { key: "name", label: "Equipment", type: "text", required: true },
-      { key: "description", label: "Description", type: "longtext" },
-      { key: "asset_tag", label: "Asset tag", type: "text", required: true, unique: true },
-      { key: "category", label: "Category", type: "select", required: true, options: ["Earthmoving", "Lifting", "Concrete", "Compaction", "Transport", "Power & pumps"] },
-      { key: "operator", label: "Operator", type: "text" },
-      { key: "hours_used", label: "Hours used", type: "number", total: true },
-      { key: "next_service", label: "Next service", type: "date" },
-      { key: "daily_rate", label: "Daily rate", type: "money", total: true }
-    ]
-  },
-  service_records: {
-    service: "resources", title: "Service records", recordLabel: "service record", path: "service-records", table: "service_records", model: "serviceRecord",
-    labelKey: "equipment_id", secondaryKey: "notes",
-    statuses: [status("Scheduled", "blue"), status("Completed", "green")],
-    fields: [
-      { key: "equipment_id", label: "Equipment", type: "ref", ref: "equipment", required: true },
-      { key: "notes", label: "Notes", type: "longtext" },
-      { key: "service_date", label: "Service date", type: "date", required: true },
-      { key: "service_type", label: "Type", type: "select", required: true, options: ["Scheduled service", "Repair", "Inspection", "Breakdown"] },
-      { key: "performed_by", label: "Performed by", type: "text" },
-      { key: "cost", label: "Cost", type: "money", total: true }
-    ]
   }
 } as const satisfies Record<string, EntityDefinition>;

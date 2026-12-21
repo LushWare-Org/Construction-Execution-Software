@@ -29,7 +29,7 @@ export interface Service {
   name: string;
   app: FastifyInstance;
   db: Db;
-  projectContext(request: FastifyRequest, reply: FastifyReply, permission?: PermissionKey | ProjectAccess): Promise<ProjectContext | null>;
+  projectContext(request: FastifyRequest, reply: FastifyReply, permission?: PermissionKey | ProjectAccess | PermissionKey[]): Promise<ProjectContext | null>;
   companyContext(request: FastifyRequest, reply: FastifyReply, permission: PermissionKey): Promise<CompanyContext | null>;
   isCompanyAdmin(userId: string): Promise<boolean>;
   start(): Promise<void>;
@@ -84,7 +84,7 @@ export function createService(name: string, defaultPort: number): Service {
   });
   app.addHook("onClose", async () => { await db.$disconnect(); });
 
-  async function projectContext(request: FastifyRequest, reply: FastifyReply, permission: PermissionKey | ProjectAccess = "read") {
+  async function projectContext(request: FastifyRequest, reply: FastifyReply, permission: PermissionKey | ProjectAccess | PermissionKey[] = "read") {
     const params = projectParamsSchema.safeParse(request.params);
     if (!params.success) { reply.code(400).send({ error: "Invalid project id" }); return null; }
     const userId = request.user?.id;
@@ -105,7 +105,7 @@ export function createService(name: string, defaultPort: number): Service {
     if (!membership) { reply.code(404).send({ error: "Project not found" }); return null; }
     const role = projectRoleSchema.parse(membership.role);
     const permissions = membership.role_ref?.permissions.map(({ permission: value }) => value) ?? [];
-    if (!resolveProjectPermission(permission, permissions, role, membership.role_id === null)) {
+    if (!(Array.isArray(permission) ? permission : [permission]).every((key) => resolveProjectPermission(key, permissions, role, membership.role_id === null))) {
       reply.code(403).send({ error: "Insufficient project permissions" });
       return null;
     }

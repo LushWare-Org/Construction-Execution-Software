@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import type { AuthUser } from "../lib/auth";
-import { X } from "lucide-react";
-import { api, type Project, type ProjectAccess, type ProjectSummary, type PublicBranding, type WorkOrder as ApiWorkOrder, type WorkOrderStatus as ApiWorkOrderStatus } from "../lib/api";
+import { Eye, Lock, X } from "lucide-react";
+import { api, setPreviewJob, type Project, type ProjectAccess, type ProjectSummary, type PublicBranding, type WorkOrder as ApiWorkOrder, type WorkOrderStatus as ApiWorkOrderStatus } from "../lib/api";
 import { Dashboard } from "./workspace/Dashboard";
 import { WorkspaceRoute } from "./workspace/modules/routes";
 import type { Can, ModuleName, ModulePageProps, OrderCommand, OrderStatus, WorkOrder } from "./workspace/modules/types";
@@ -10,6 +10,8 @@ import { WorkOrderDialog } from "./workspace/modules/WorkOrderDialog";
 import { moduleFromPath, moduleRoutes, moduleTitles } from "./workspace/modules/moduleRoutes";
 import { Sidebar, visibleModule } from "./Sidebar";
 import { Navbar } from "./Navbar";
+
+interface PreviewJob { key: string; name: string; permissions: string[] }
 
 const statusLabels: Record<ApiWorkOrderStatus, OrderStatus> = { ready: "Ready", in_progress: "In progress", blocked: "Blocked", completed: "Complete" };
 
@@ -41,6 +43,8 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
   const [showProjectForm, setShowProjectForm] = useState(false);
   const [projectName, setProjectName] = useState("");
   const [orderDialog, setOrderDialog] = useState<{ order?: ApiWorkOrder } | null>(null);
+  const [preview, setPreview] = useState<PreviewJob | null>(null);
+  const [accessReady, setAccessReady] = useState(false);
   const projectMemoryKey = `cems.project.${session?.id ?? "guest"}`;
 
   useEffect(() => {
@@ -94,7 +98,7 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
       const saved = localStorage.getItem(projectMemoryKey);
       const initial = result.find((project) => project.id === saved) ?? result.find((project) => project.status === "active") ?? result[0];
       if (initial) { setSelectedProjectId(initial.id); await loadProject(initial.id); }
-    }).catch((error: Error) => setApiError(error.message)).finally(() => setLoading(false));
+    }).catch((error: Error) => setApiError(error.message)).finally(() => { setLoading(false); setAccessReady(true); });
   }, [loadProject, projectMemoryKey]);
 
   const selectedProject = projects.find((project) => project.id === selectedProjectId);
@@ -103,14 +107,23 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
     return `${order.code} ${order.activity} ${order.location} ${order.crew}`.toLowerCase().includes(search.toLowerCase());
   }), [orders, search]);
 
-  const permissions = useMemo(() => new Set(access?.permissions ?? []), [access]);
-  const can: Can = useCallback((permission: string) => !selectedProjectId || !access ? false : permissions.has(permission), [access, permissions, selectedProjectId]);
+  const shownAccess = useMemo(() => access && preview && access.role_key === "company_admin"
+    ? { ...access, role_key: preview.key, role_name: preview.name, permissions: preview.permissions }
+    : access, [access, preview]);
+  const permissions = useMemo(() => new Set(shownAccess?.permissions ?? []), [shownAccess]);
+  const can: Can = useCallback((permission: string) => !selectedProjectId || !shownAccess ? false : shownAccess.role_key === "company_admin" || permissions.has(permission), [shownAccess, permissions, selectedProjectId]);
+
+  function previewAs(job: PreviewJob | null) {
+    setPreviewJob(job?.name ?? null);
+    setPreview(job);
+    if (job) { flash(`You now see the system as ${job.name}. Nothing can be saved until you stop the preview.`); navigateModule("Dashboard"); }
+  }
 
   async function selectProject(id: string) {
     localStorage.setItem(projectMemoryKey, id);
     setSelectedProjectId(id);
-    setOrders([]); setSummary(null); setAccess(null);
-    await loadProject(id);
+    setOrders([]); setSummary(null); setAccess(null); setAccessReady(false);
+    try { await loadProject(id); } finally { setAccessReady(true); }
   }
 
   async function refreshProject() {
@@ -131,7 +144,7 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
       setProjects((current) => [project, ...current]);
       setProjectName(""); setShowProjectForm(false);
       await selectProject(project.id);
-      flash("Project created. Add your team under Settings → Project team, then set up locations and WBS.");
+      flash("Project created. Give your team logins under Settings → Project team, then set up locations and WBS.");
     } catch (error) { setApiError((error as Error).message); }
   }
 
@@ -181,11 +194,18 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
     onUpdateProject: updateProject,
     onNavigate: navigateModule,
     onRefresh: () => void refreshProject(),
-    can, access, summary,
+    can, access: shownAccess, summary, previewJob: preview?.name ?? null, onPreviewJob: previewAs,
     settingsTab, settingsRequest, userEmail: session?.email, user: session
   };
 
   const allowed = activeModule === "Settings" || activeModule === "Help & Support" || visibleModule(activeModule, can, Boolean(access));
+  const firstOpen = (Object.keys(moduleRoutes) as ModuleName[]).find((module) => visibleModule(module, can, Boolean(access))) ?? "Projects";
+
+  useEffect(() => {
+    if (!accessReady || activeModule !== "Dashboard" || allowed) return;
+    setActiveModule(firstOpen);
+    window.history.replaceState({ module: firstOpen }, "", moduleRoutes[firstOpen]);
+  }, [accessReady, activeModule, allowed, firstOpen]);
 
   return <div className={`min-h-screen bg-[#f5f6f8] text-slate-800 md:grid md:transition-[grid-template-columns] md:duration-200 ${sidebarCollapsed ? "md:grid-cols-[60px_minmax(0,1fr)]" : "md:grid-cols-[224px_minmax(0,1fr)]"}`}>
     <Sidebar
@@ -195,7 +215,8 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
       session={session}
       can={can}
       hasAccess={Boolean(access)}
-      roleName={access?.role_name ?? null}
+      ready={accessReady}
+      roleName={shownAccess?.role_name ?? null}
       summary={summary}
       onSelectModule={(module) => navigateModule(module)}
       onSignOut={onSignOut}
@@ -218,11 +239,22 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
         onSignOut={onSignOut}
       />
       <main id="workspace-main" className="mx-auto max-w-[1700px] px-3 py-4 sm:px-5 lg:px-6">
+        {preview && <div role="status" className="sticky top-2 z-20 mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-violet-300 bg-violet-50 px-4 py-3 text-sm text-violet-900 shadow-sm">
+          <span className="flex items-center gap-2"><Eye size={18} className="shrink-0" /><span>Seeing the system as <strong>{preview.name}</strong>. Menus, tabs and buttons are what this job gets. Lists still show everything you can see as admin. Nothing can be saved.</span></span>
+          <button type="button" className="min-h-9 rounded-lg bg-violet-700 px-3 font-semibold text-white hover:bg-violet-800" onClick={() => { previewAs(null); remember("tab.settings", "Jobs"); setSettingsTab("Jobs"); setSettingsRequest((count) => count + 1); navigateModule("Settings"); }}>Stop preview</button>
+        </div>}
         {(apiError || notice) && <div role="status" className={`mb-4 flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${apiError ? "border-red-200 bg-red-50 text-red-800" : "border-emerald-200 bg-emerald-50 text-emerald-800"}`}>{apiError ?? notice}<button type="button" aria-label="Dismiss" className="grid size-9 shrink-0 place-items-center rounded-lg hover:bg-black/5" onClick={() => { setApiError(null); setNotice(""); }}><X size={18} /></button></div>}
         {orderDialog && selectedProjectId
           ? <WorkOrderDialog key={orderDialog.order?.id ?? "new"} projectId={selectedProjectId} order={orderDialog.order} onClose={() => setOrderDialog(null)} onSaved={savedOrder} />
+          : !accessReady
+          ? <div aria-busy="true" className="grid gap-3"><span className="h-8 w-64 animate-pulse rounded-lg bg-slate-200" /><span className="h-40 animate-pulse rounded-xl bg-slate-200/70" /></div>
           : !allowed
-          ? <div className="rounded-xl border border-amber-200 bg-amber-50 p-6 text-sm text-amber-900">Your role on this project ({access?.role_name ?? access?.role ?? "none"}) does not include {moduleTitles[activeModule]}. Ask the project manager to change your role under Settings → Project team.</div>
+          ? <div className="mx-auto mt-10 grid max-w-md justify-items-center gap-3 rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
+            <span className="grid size-14 place-items-center rounded-full bg-amber-50 text-amber-600"><Lock size={26} /></span>
+            <h1 className="font-display text-xl font-extrabold text-[#173b63]">No access to this page</h1>
+            <p className="text-sm text-slate-600">You do not have permission or access to open this page.</p>
+            <button type="button" className="mt-1 min-h-10 rounded-lg bg-[#173b63] px-4 text-sm font-semibold text-white hover:bg-[#10304f]" onClick={() => navigateModule(firstOpen)}>Go to {moduleTitles[firstOpen]}</button>
+          </div>
           : activeModule === "Dashboard" ? <Dashboard {...pageProps} /> : <WorkspaceRoute module={activeModule} {...pageProps} />}
       </main>
     </div>
