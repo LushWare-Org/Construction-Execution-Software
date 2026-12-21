@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { documentCommandPermission, loadMaterialPlan, nextDocumentStatus, notify, Prisma, usersWithPermission, type Service } from "@cems/shared";
+import { checkReceiptAgainstOrder, documentCommandPermission, loadMaterialPlan, loadProcurementRules, nextDocumentStatus, notify, Prisma, resolveProjectPermission, usersWithPermission, type IncomingReceiptLine, type OrderLineBalance, type Service } from "@cems/shared";
 import PDFDocument from "pdfkit";
 import ExcelJS from "exceljs";
 
@@ -24,6 +24,36 @@ const requirementSchema = z.object({
 
 export function registerProcurementRoutes(service: Service) {
   const { app, db, projectContext } = service;
+
+  async function onlyStore(projectId: string) {
+    const stores = await db.$queryRaw<Array<{ id: string }>>(Prisma.sql`select id from public.stores where project_id = ${projectId}::uuid and active = true limit 2`);
+    return stores.length === 1 ? stores[0].id : null;
+  }
+
+  async function orderBalances(projectId: string, poId: string, excludeReceiptId: string | null = null) {
+    return db.$queryRaw<OrderLineBalance[]>(Prisma.sql`
+      select pol.id::text as id, coalesce(material.name, nullif(pol.description, ''), 'Material') as material_name, unit.code as unit_code,
+        pol.qty::float8 as qty, pol.rate::float8 as rate,
+        coalesce((
+          select sum(grl.qty_received - grl.qty_rejected) from public.goods_receipt_lines grl
+          join public.goods_receipts gr on gr.id = grl.receipt_id
+          where grl.purchase_order_line_id = pol.id and gr.status = 'Posted' and gr.id is distinct from ${excludeReceiptId}::uuid
+        ), 0)::float8 as received
+      from public.purchase_order_lines pol
+      left join public.materials material on material.id = pol.material_id
+      left join public.units unit on unit.id = pol.unit_id
+      where pol.project_id = ${projectId}::uuid and pol.purchase_order_id = ${poId}::uuid`);
+  }
+
+  async function checkReceipt(projectId: string, poId: string, lines: IncomingReceiptLine[], options: { checkPrice: boolean; canChangePrice: boolean; excludeReceiptId?: string }) {
+    const rules = await loadProcurementRules(db, projectId);
+    return checkReceiptAgainstOrder(await orderBalances(projectId, poId, options.excludeReceiptId ?? null), lines, { tolerancePct: rules.receipt_tolerance_pct, checkPrice: options.checkPrice, canChangePrice: options.canChangePrice });
+  }
+
+  async function storeInProject(projectId: string, storeId: string) {
+    const rows = await db.$queryRaw<Array<{ id: string }>>(Prisma.sql`select id from public.stores where project_id = ${projectId}::uuid and id = ${storeId}::uuid`);
+    return Boolean(rows[0]);
+  }
 
   app.get("/projects/:projectId/boq", async (request, reply) => {
     const context = await projectContext(request, reply, "boq.view");
@@ -174,7 +204,7 @@ export function registerProcurementRoutes(service: Service) {
   app.post("/projects/:projectId/requisitions", async (request, reply) => {
     const context = await projectContext(request, reply, "requisitions.create");
     if (!context) return;
-    const schema = z.object({ need_by: z.iso.date().nullable().optional(), lines: z.array(z.object({ boq_item_id: z.uuid().nullable().optional(), material_id: z.uuid().nullable().optional(), qty: z.number().nonnegative(), unit_id: z.uuid().nullable().optional(), need_by: z.iso.date().nullable().optional() })).min(1) });
+    const schema = z.object({ need_by: z.iso.date().nullable().optional(), lines: z.array(z.object({ boq_item_id: z.uuid().nullable().optional(), material_id: z.uuid().nullable().optional(), material_requirement_id: z.uuid().nullable().optional(), qty: z.number().nonnegative(), unit_id: z.uuid().nullable().optional(), need_by: z.iso.date().nullable().optional() })).min(1) });
     const parsed = schema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "Invalid requisition", details: z.flattenError(parsed.error) });
     const rows = await db.$queryRaw<Array<Record<string, unknown>>>(Prisma.sql`
@@ -185,9 +215,11 @@ export function registerProcurementRoutes(service: Service) {
     const requisition = rows[0];
     for (const line of parsed.data.lines) {
       await db.$executeRaw(Prisma.sql`
-        insert into public.requisition_lines (requisition_id, project_id, boq_item_id, material_id, qty, unit_id, need_by)
-        values (${requisition.id}::uuid, ${context.projectId}::uuid, ${line.boq_item_id ?? null}::uuid,
-          ${line.material_id ?? null}::uuid, ${line.qty}, ${line.unit_id ?? null}::uuid, ${line.need_by ?? parsed.data.need_by ?? null}::date)
+        insert into public.requisition_lines (requisition_id, project_id, boq_item_id, material_id, material_requirement_id, qty, unit_id, need_by)
+        select ${requisition.id}::uuid, ${context.projectId}::uuid, ${line.boq_item_id ?? null}::uuid,
+          ${line.material_id ?? null}::uuid,
+          (select id from public.material_requirements where id = ${line.material_requirement_id ?? null}::uuid and project_id = ${context.projectId}::uuid),
+          ${line.qty}, ${line.unit_id ?? null}::uuid, ${line.need_by ?? parsed.data.need_by ?? null}::date
       `);
     }
     return reply.code(201).send(requisition);
@@ -213,7 +245,7 @@ export function registerProcurementRoutes(service: Service) {
     if (command === "submit") {
       await db.$executeRaw(Prisma.sql`
         update public.requisitions set status = 'Submitted', submitted_at = now(), rejected_reason = null, updated_at = now(),
-          number = coalesce(number, 'REQ-' || lpad(((select count(*) from public.requisitions where project_id = ${context.projectId}::uuid and number is not null) + 1)::text, 4, '0'))
+          number = coalesce(number, public.next_document_number(${context.projectId}::uuid, 'requisitions', 'number', 'REQ', 4))
         where id = ${params.data.id}::uuid
       `);
       await notify(service, context.userId, await usersWithPermission(service, context.projectId, "requisitions.approve"), "requisition", params.data.id,
@@ -231,12 +263,14 @@ export function registerProcurementRoutes(service: Service) {
       const parsed = z.object({
         company_supplier_id: z.uuid().optional(),
         supplier_id: z.uuid().optional(),
-        po_number: z.string().trim().min(1).max(200).optional(),
         required_date: z.iso.date().nullable().optional(),
         cost_code_id: z.uuid().nullable().optional(),
+        deliver_to_store_id: z.uuid().nullable().optional(),
         rates: z.record(z.uuid(), z.number().nonnegative()).optional()
       }).refine((value) => value.company_supplier_id || value.supplier_id, "Choose a supplier").safeParse(request.body);
       if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "Invalid purchase order" });
+      const deliverTo = parsed.data.deliver_to_store_id === undefined ? await onlyStore(context.projectId) : parsed.data.deliver_to_store_id;
+      if (deliverTo && !(await storeInProject(context.projectId, deliverTo))) return reply.code(400).send({ error: "Store not found in this project" });
 
       const poId = await db.$transaction(async (tx) => {
         let supplierId = parsed.data.supplier_id ?? null;
@@ -264,10 +298,10 @@ export function registerProcurementRoutes(service: Service) {
         const orderValue = lines.reduce((sum, line) => sum.add(line.qty.mul(parsed.data.rates?.[line.id] ?? 0)), new Prisma.Decimal(0));
         const label = lines.length === 1 ? lines[0].material_name ?? "Materials" : `${lines.length} materials (${requisition[0].number ?? "requisition"})`;
         const poRows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
-          insert into public.purchase_orders (project_id, material, specification, supplier_id, po_number, quantity, unit, order_value, required_date, status, created_by, updated_by)
+          insert into public.purchase_orders (project_id, material, specification, supplier_id, po_number, quantity, unit, order_value, required_date, deliver_to_store_id, status, created_by, updated_by)
           values (${context.projectId}::uuid, ${label.slice(0, 200)}, ${`From requisition ${requisition[0].number ?? ""}`.trim()}, ${supplierId}::uuid,
-            coalesce(${parsed.data.po_number ?? null}, 'PO-' || lpad(((select count(*) from public.purchase_orders where project_id = ${context.projectId}::uuid) + 1)::text, 4, '0')),
-            ${totalQty}, ${lines.length === 1 ? lines[0].unit_code ?? "qty" : "lot"}, ${orderValue}, ${parsed.data.required_date ?? null}::date, 'Requested', ${context.userId}::uuid, ${context.userId}::uuid)
+            null,
+            ${totalQty}, ${lines.length === 1 ? lines[0].unit_code ?? "qty" : "lot"}, ${orderValue}, ${parsed.data.required_date ?? null}::date, ${deliverTo ?? null}::uuid, 'Requested', ${context.userId}::uuid, ${context.userId}::uuid)
           returning id
         `);
         for (const line of lines) {
@@ -292,17 +326,35 @@ export function registerProcurementRoutes(service: Service) {
     if (!context) return;
     return db.$queryRaw(Prisma.sql`
       select po.id, po.po_number, po.material, po.status, po.required_date, po.order_value::float8 as order_value, po.created_at,
-        supplier.name as supplier_name,
+        supplier.name as supplier_name, po.deliver_to_store_id, store.code as deliver_to_code, store.name as deliver_to_name,
         count(line.id)::int as line_count,
         coalesce(sum(line.amount), 0)::float8 as lines_total,
         exists (select 1 from public.goods_receipts receipt where receipt.purchase_order_id = po.id and receipt.status = 'Posted') as received
       from public.purchase_orders po
       left join public.suppliers supplier on supplier.id = po.supplier_id
+      left join public.stores store on store.id = po.deliver_to_store_id
       left join public.purchase_order_lines line on line.purchase_order_id = po.id
       where po.project_id = ${context.projectId}::uuid
-      group by po.id, supplier.id
+      group by po.id, supplier.id, store.id
       order by po.created_at desc
     `);
+  });
+
+  app.put("/projects/:projectId/purchase-orders/:poId/deliver-to", async (request, reply) => {
+    const context = await projectContext(request, reply, "purchase_orders.edit");
+    if (!context) return;
+    const params = z.object({ projectId: z.uuid(), poId: z.uuid() }).safeParse(request.params);
+    const parsed = z.object({ store_id: z.uuid().nullable() }).safeParse(request.body);
+    if (!params.success || !parsed.success) return reply.code(400).send({ error: "Invalid delivery store" });
+    if (parsed.data.store_id && !(await storeInProject(context.projectId, parsed.data.store_id))) return reply.code(400).send({ error: "Store not found in this project" });
+    const po = await db.$queryRaw<Array<{ status: string }>>(Prisma.sql`select status from public.purchase_orders where id = ${params.data.poId}::uuid and project_id = ${context.projectId}::uuid`);
+    if (!po[0]) return reply.code(404).send({ error: "Purchase order not found" });
+    if (["Delivered", "Cancelled"].includes(po[0].status)) return reply.code(409).send({ error: `This purchase order is already ${po[0].status.toLowerCase()}` });
+    await db.$executeRaw(Prisma.sql`
+      update public.purchase_orders set deliver_to_store_id = ${parsed.data.store_id}::uuid, updated_by = ${context.userId}::uuid, updated_at = now()
+      where id = ${params.data.poId}::uuid and project_id = ${context.projectId}::uuid
+    `);
+    return { id: params.data.poId, deliver_to_store_id: parsed.data.store_id };
   });
 
   app.get("/projects/:projectId/purchase-orders/:poId/pdf", async (request, reply) => {
@@ -312,9 +364,17 @@ export function registerProcurementRoutes(service: Service) {
     if (!params.success) return reply.code(400).send({ error: "Invalid purchase order" });
     const poRows = await db.$queryRaw<Array<Record<string, unknown>>>(Prisma.sql`
       select po.*, supplier.name as supplier_name, supplier.phone as supplier_phone,
-        supplier.email as supplier_email
+        supplier.email as supplier_email,
+        settings.name as project_name, store.name as store_name,
+        coalesce(nullif(store.delivery_address, ''), settings.delivery_address, '') as deliver_address,
+        coalesce(settings.delivery_hours, '') as deliver_hours,
+        case when keeper.id is not null then coalesce(nullif(keeper.full_name, ''), keeper.email) else coalesce(settings.site_contact_name, '') end as deliver_contact,
+        coalesce(nullif(store.contact_phone, ''), settings.site_contact_phone, '') as deliver_phone
       from public.purchase_orders po
       left join public.suppliers supplier on supplier.id = po.supplier_id
+      left join public.project_settings settings on settings.project_id = po.project_id
+      left join public.stores store on store.id = po.deliver_to_store_id
+      left join public.users keeper on keeper.id = store.keeper_user_id
       where po.id = ${params.data.poId}::uuid and po.project_id = ${context.projectId}::uuid
     `);
     if (!poRows[0]) return reply.code(404).send({ error: "Purchase order not found" });
@@ -341,7 +401,25 @@ export function registerProcurementRoutes(service: Service) {
       document.fontSize(10).text(`PO: ${String(poRows[0].po_number ?? "—")}`);
       document.text(`Status: ${String(poRows[0].status ?? "—")}`);
       document.text(`Supplier: ${String(poRows[0].supplier_name ?? "—")}`);
-      document.text(`Required date: ${String(poRows[0].required_date ?? "—")}`);
+      const required = poRows[0].required_date instanceof Date ? poRows[0].required_date.toISOString().slice(0, 10) : String(poRows[0].required_date ?? "—");
+      document.text(`Required date: ${required}`);
+      document.moveDown();
+      const po = poRows[0];
+      const contact = [po.deliver_contact, po.deliver_phone].map((value) => String(value ?? "").trim()).filter(Boolean).join(" · ");
+      const deliverLines = [
+        String(po.store_name ?? po.project_name ?? "").trim() || "Project site",
+        String(po.deliver_address ?? "").trim() || "Address not set — call the contact below",
+        contact ? `Contact on arrival: ${contact}` : "",
+        String(po.deliver_hours ?? "").trim() ? `Receiving hours: ${String(po.deliver_hours).trim()}` : ""
+      ].filter(Boolean);
+      const boxTop = document.y;
+      document.fontSize(10).font("Helvetica-Bold").text("DELIVER TO", 50, boxTop + 8);
+      document.font("Helvetica");
+      for (const line of deliverLines) document.text(line, 50, document.y + 2, { width: 495 });
+      const boxBottom = document.y + 8;
+      document.rect(40, boxTop, 515, boxBottom - boxTop).stroke();
+      document.x = 40;
+      document.y = boxBottom;
       document.moveDown();
       document.fontSize(10).text("Lines");
       document.moveDown(0.25);
@@ -412,7 +490,12 @@ export function registerProcurementRoutes(service: Service) {
     if (!params.success) return reply.code(400);
     return db.$queryRaw(Prisma.sql`
       select pol.*, material.code as material_code, material.name as material_name,
-        unit.code as unit_code
+        unit.code as unit_code,
+        coalesce((
+          select sum(grl.qty_received - grl.qty_rejected) from public.goods_receipt_lines grl
+          join public.goods_receipts gr on gr.id = grl.receipt_id
+          where grl.purchase_order_line_id = pol.id and gr.status = 'Posted'
+        ), 0)::float8 as received_qty
       from public.purchase_order_lines pol
       left join public.materials material on material.id = pol.material_id
       left join public.units unit on unit.id = pol.unit_id
@@ -427,6 +510,9 @@ export function registerProcurementRoutes(service: Service) {
     const params = z.object({ projectId: z.uuid(), poId: z.uuid() }).safeParse(request.params);
     const parsed = z.object({ requisition_line_id: z.uuid().nullable().optional(), material_id: z.uuid().nullable().optional(), description: z.string().trim().max(500).optional(), qty: z.number().nonnegative(), unit_id: z.uuid().nullable().optional(), rate: z.number().nonnegative(), wbs_node_id: z.uuid().nullable().optional(), cost_code_id: z.uuid().nullable().optional() }).safeParse(request.body);
     if (!params.success || !parsed.success) return reply.code(400).send({ error: "Invalid purchase order line" });
+    const po = await db.$queryRaw<Array<{ status: string }>>(Prisma.sql`select status from public.purchase_orders where id = ${params.data.poId}::uuid and project_id = ${context.projectId}::uuid`);
+    if (!po[0]) return reply.code(404).send({ error: "Purchase order not found" });
+    if (po[0].status !== "Requested") return reply.code(409).send({ error: `This purchase order is already ${po[0].status.toLowerCase()}, so its lines are locked. Make a new purchase order for extra items.` });
     const rows = await db.$queryRaw(Prisma.sql`
       insert into public.purchase_order_lines (purchase_order_id, project_id, requisition_line_id, material_id, description, qty, unit_id, rate, wbs_node_id, cost_code_id)
       values (${params.data.poId}::uuid, ${context.projectId}::uuid, ${parsed.data.requisition_line_id ?? null}::uuid,
@@ -588,18 +674,69 @@ export function registerProcurementRoutes(service: Service) {
   app.get("/projects/:projectId/stores", async (request, reply) => {
     const context = await projectContext(request, reply, "stores.view");
     if (!context) return;
-    return db.$queryRaw(Prisma.sql`select * from public.stores where project_id = ${context.projectId}::uuid and active = true order by code`);
+    return db.$queryRaw(Prisma.sql`
+      select store.*, coalesce(nullif(keeper.full_name, ''), keeper.email) as keeper_name,
+        location.code as location_code, location.name as location_name
+      from public.stores store
+      left join public.users keeper on keeper.id = store.keeper_user_id
+      left join public.locations location on location.id = store.location_id
+      where store.project_id = ${context.projectId}::uuid and store.active = true order by store.code
+    `);
   });
+
+  const storeSchema = z.object({
+    name: z.string().trim().min(1).max(200),
+    keeper_user_id: z.uuid().nullable().optional(),
+    location_id: z.uuid().nullable().optional(),
+    contact_phone: z.string().trim().max(50).nullable().optional(),
+    delivery_address: z.string().trim().max(500).nullable().optional()
+  });
+
+  async function checkStoreLinks(projectId: string, input: z.infer<typeof storeSchema>) {
+    if (input.keeper_user_id) {
+      const member = await db.$queryRaw<Array<{ id: string }>>(Prisma.sql`select id from public.project_memberships where project_id = ${projectId}::uuid and user_id = ${input.keeper_user_id}::uuid`);
+      if (!member[0]) return "The storekeeper must be a member of this project";
+    }
+    if (input.location_id) {
+      const location = await db.$queryRaw<Array<{ id: string }>>(Prisma.sql`select id from public.locations where project_id = ${projectId}::uuid and id = ${input.location_id}::uuid`);
+      if (!location[0]) return "Location not found in this project";
+    }
+    return null;
+  }
 
   app.post("/projects/:projectId/stores", async (request, reply) => {
     const context = await projectContext(request, reply, "stores.create");
     if (!context) return;
-    const parsed = z.object({ code: z.string().trim().min(1).max(100), name: z.string().trim().min(1).max(200) }).safeParse(request.body);
+    const parsed = storeSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "Invalid store" });
+    const problem = await checkStoreLinks(context.projectId, parsed.data);
+    if (problem) return reply.code(400).send({ error: problem });
     const rows = await db.$queryRaw(Prisma.sql`
-      insert into public.stores (project_id, code, name) values (${context.projectId}::uuid, ${parsed.data.code}, ${parsed.data.name}) returning *
+      insert into public.stores (project_id, code, name, keeper_user_id, location_id, contact_phone, delivery_address)
+      values (${context.projectId}::uuid, '', ${parsed.data.name}, ${parsed.data.keeper_user_id ?? null}::uuid,
+        ${parsed.data.location_id ?? null}::uuid, ${parsed.data.contact_phone || null}, ${parsed.data.delivery_address || null})
+      returning *
     `);
     return reply.code(201).send(Array.isArray(rows) ? rows[0] : rows);
+  });
+
+  app.patch("/projects/:projectId/stores/:id", async (request, reply) => {
+    const context = await projectContext(request, reply, "stores.create");
+    if (!context) return;
+    const params = idParamsSchema.safeParse(request.params);
+    const parsed = storeSchema.safeParse(request.body);
+    if (!params.success || !parsed.success) return reply.code(400).send({ error: "Invalid store" });
+    const problem = await checkStoreLinks(context.projectId, parsed.data);
+    if (problem) return reply.code(400).send({ error: problem });
+    const rows = await db.$queryRaw<Array<Record<string, unknown>>>(Prisma.sql`
+      update public.stores set name = ${parsed.data.name}, keeper_user_id = ${parsed.data.keeper_user_id ?? null}::uuid,
+        location_id = ${parsed.data.location_id ?? null}::uuid, contact_phone = ${parsed.data.contact_phone || null},
+        delivery_address = ${parsed.data.delivery_address || null}, updated_at = now()
+      where id = ${params.data.id}::uuid and project_id = ${context.projectId}::uuid
+      returning *
+    `);
+    if (!rows[0]) return reply.code(404).send({ error: "Store not found" });
+    return rows[0];
   });
 
   app.get("/projects/:projectId/stock", async (request, reply) => {
@@ -723,7 +860,7 @@ export function registerProcurementRoutes(service: Service) {
     if (!context) return;
     return db.$queryRaw(Prisma.sql`
       select receipt.id, receipt.receipt_date, receipt.delivery_note, receipt.status, receipt.posted_at, receipt.purchase_order_id,
-        po.po_number, supplier.name as supplier_name, store.code as store_code,
+        receipt.number, po.po_number, supplier.name as supplier_name, store.code as store_code,
         count(line.id)::int as line_count,
         coalesce(sum((line.qty_received - line.qty_rejected) * line.unit_cost), 0)::float8 as accepted_value,
         string_agg(material.code || ' ' || (line.qty_received - line.qty_rejected)::text, ', ') as summary
@@ -742,7 +879,7 @@ export function registerProcurementRoutes(service: Service) {
   app.post("/projects/:projectId/goods-receipts", async (request, reply) => {
     const context = await projectContext(request, reply, "goods_receipts.create");
     if (!context) return;
-    const parsed = z.object({ purchase_order_id: z.uuid().nullable().optional(), store_id: z.uuid().nullable().optional(), receipt_date: z.iso.date(), delivery_note: z.string().trim().max(200).nullable().optional(), lines: z.array(z.object({ purchase_order_line_id: z.uuid().nullable().optional(), material_id: z.uuid().nullable().optional(), store_id: z.uuid().nullable().optional(), qty_received: z.number().nonnegative(), qty_rejected: z.number().nonnegative().optional(), unit_cost: z.number().nonnegative() })).min(1) }).safeParse(request.body);
+    const parsed = z.object({ purchase_order_id: z.uuid().nullable().optional(), store_id: z.uuid().nullable().optional(), receipt_date: z.iso.date(), delivery_note: z.string().trim().max(200).nullable().optional(), lines: z.array(z.object({ purchase_order_line_id: z.uuid().nullable().optional(), material_id: z.uuid().nullable().optional(), store_id: z.uuid().nullable().optional(), qty_received: z.number().nonnegative(), qty_rejected: z.number().nonnegative().optional(), unit_cost: z.number().nonnegative(), price_note: z.string().trim().max(500).nullable().optional() })).min(1) }).safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "Invalid goods receipt", details: z.flattenError(parsed.error) });
     if (!parsed.data.store_id && parsed.data.lines.some((line) => !line.store_id)) return reply.code(400).send({ error: "Choose the store the goods go into" });
     if (parsed.data.lines.some((line) => !line.material_id)) return reply.code(400).send({ error: "Every line needs a material" });
@@ -751,21 +888,28 @@ export function registerProcurementRoutes(service: Service) {
       const po = await db.$queryRaw<Array<{ status: string }>>(Prisma.sql`select status from public.purchase_orders where id = ${parsed.data.purchase_order_id}::uuid and project_id = ${context.projectId}::uuid`);
       if (!po[0]) return reply.code(404).send({ error: "Purchase order not found" });
       if (!["Ordered", "In transit"].includes(po[0].status)) return reply.code(409).send({ error: `Goods can only be received against an approved purchase order (this one is ${po[0].status.toLowerCase()})` });
+      const canChangePrice = context.companyAdmin || resolveProjectPermission("goods_receipts.approve", context.permissions, context.role, context.roleId === null);
+      const problem = await checkReceipt(context.projectId, parsed.data.purchase_order_id, parsed.data.lines, { checkPrice: true, canChangePrice });
+      if (problem) return reply.code(409).send({ error: problem });
+    } else if (parsed.data.lines.some((line) => line.purchase_order_line_id)) {
+      return reply.code(400).send({ error: "Order lines need their purchase order" });
     }
-    const rows = await db.$queryRaw<Array<{ id: string }>>(Prisma.sql`
-      insert into public.goods_receipts (project_id, purchase_order_id, store_id, receipt_date, delivery_note, status, created_by)
-      values (${context.projectId}::uuid, ${parsed.data.purchase_order_id ?? null}::uuid, ${parsed.data.store_id ?? null}::uuid,
-        ${parsed.data.receipt_date}::date, ${parsed.data.delivery_note ?? null}, 'Draft', ${context.userId}::uuid)
-      returning id
-    `);
-    const receipt = rows[0];
-    for (const line of parsed.data.lines) {
-      await db.$executeRaw(Prisma.sql`
-        insert into public.goods_receipt_lines (receipt_id, purchase_order_line_id, material_id, store_id, qty_received, qty_rejected, unit_cost)
-        values (${receipt.id}::uuid, ${line.purchase_order_line_id ?? null}::uuid, ${line.material_id ?? null}::uuid,
-          ${line.store_id ?? parsed.data.store_id ?? null}::uuid, ${line.qty_received}, ${line.qty_rejected ?? 0}, ${line.unit_cost})
+    const receipt = await db.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+        insert into public.goods_receipts (project_id, purchase_order_id, store_id, receipt_date, delivery_note, status, created_by)
+        values (${context.projectId}::uuid, ${parsed.data.purchase_order_id ?? null}::uuid, ${parsed.data.store_id ?? null}::uuid,
+          ${parsed.data.receipt_date}::date, ${parsed.data.delivery_note ?? null}, 'Draft', ${context.userId}::uuid)
+        returning id
       `);
-    }
+      for (const line of parsed.data.lines) {
+        await tx.$executeRaw(Prisma.sql`
+          insert into public.goods_receipt_lines (receipt_id, purchase_order_line_id, material_id, store_id, qty_received, qty_rejected, unit_cost, price_note)
+          values (${rows[0].id}::uuid, ${line.purchase_order_line_id ?? null}::uuid, ${line.material_id ?? null}::uuid,
+            ${line.store_id ?? parsed.data.store_id ?? null}::uuid, ${line.qty_received}, ${line.qty_rejected ?? 0}, ${line.unit_cost}, ${line.price_note ?? ""})
+        `);
+      }
+      return rows[0];
+    });
     return reply.code(201).send(receipt);
   });
 
@@ -780,6 +924,13 @@ export function registerProcurementRoutes(service: Service) {
     `);
     if (!receipt[0]) return reply.code(404).send({ error: "Goods receipt not found" });
     if (receipt[0].status !== "Draft") return reply.code(409).send({ error: "This goods receipt is already posted" });
+    if (receipt[0].purchase_order_id) {
+      const incoming = await db.$queryRaw<IncomingReceiptLine[]>(Prisma.sql`
+        select purchase_order_line_id::text as purchase_order_line_id, qty_received::float8 as qty_received, qty_rejected::float8 as qty_rejected, unit_cost::float8 as unit_cost
+        from public.goods_receipt_lines where receipt_id = ${params.data.id}::uuid`);
+      const problem = await checkReceipt(context.projectId, receipt[0].purchase_order_id, incoming, { checkPrice: false, canChangePrice: true, excludeReceiptId: params.data.id });
+      if (problem) return reply.code(409).send({ error: problem });
+    }
     await db.$transaction(async (tx) => {
       const lines = await tx.$queryRaw<Array<{ id: string; material_id: string | null; store_id: string | null; purchase_order_line_id: string | null; qty_received: Prisma.Decimal; qty_rejected: Prisma.Decimal; unit_cost: Prisma.Decimal }>>(Prisma.sql`
         select id, material_id, store_id, purchase_order_line_id, qty_received, qty_rejected, unit_cost from public.goods_receipt_lines where receipt_id = ${params.data.id}::uuid
@@ -844,13 +995,13 @@ export function registerProcurementRoutes(service: Service) {
   app.post("/projects/:projectId/subcontracts", async (request, reply) => {
     const context = await projectContext(request, reply, "subcontracts.create");
     if (!context) return;
-    const parsed = z.object({ subcontractor_id: z.uuid().nullable().optional(), number: z.string().trim().min(1).max(200).nullable().optional(), description: z.string().trim().min(1).max(1000), value: z.number().nonnegative(), retention_percent: z.number().min(0).max(100).optional(), cost_code_id: z.uuid(), wbs_node_id: z.uuid().nullable().optional() }).safeParse(request.body);
+    const parsed = z.object({ subcontractor_id: z.uuid().nullable().optional(), description: z.string().trim().min(1).max(1000), value: z.number().nonnegative(), retention_percent: z.number().min(0).max(100).optional(), cost_code_id: z.uuid(), wbs_node_id: z.uuid().nullable().optional() }).safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "Invalid subcontract. Choose a cost code." });
     const created = await db.$transaction(async (tx) => {
       const rows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
         insert into public.subcontracts (project_id, subcontractor_id, number, description, value, retention_percent, status, cost_code_id, wbs_node_id)
         values (${context.projectId}::uuid, ${parsed.data.subcontractor_id ?? null}::uuid,
-          coalesce(${parsed.data.number ?? null}, 'SC-' || lpad(((select count(*) from public.subcontracts where project_id = ${context.projectId}::uuid) + 1)::text, 3, '0')),
+          null,
           ${parsed.data.description}, ${parsed.data.value}, ${parsed.data.retention_percent ?? 0}, 'Approved', ${parsed.data.cost_code_id}::uuid, ${parsed.data.wbs_node_id ?? null}::uuid)
         returning id
       `);

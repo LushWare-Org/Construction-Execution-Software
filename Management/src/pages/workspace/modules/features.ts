@@ -48,7 +48,7 @@ export const featureCatalog: FeaturePage[] = [
   { module: "Projects", alwaysOpen: true, note: "Everyone sees the projects they are on. Only company admins make new projects.", tabs: [tab("Projects", [])] },
   { module: "Materials & Procurement", tabs: [
     tab("Requirements", ["material_requirements.view"], [part("material_requirements", "Material needs", ["view"])], { label: "What to order", subs: [
-      tab("Order plan", ["material_requirements.view"], [also("requisitions", "Request materials from the plan", ["create", "edit"])], { show: "material_order_plan.view" }),
+      tab("Order plan", ["material_requirements.view"], [also("requisitions", "Request materials from the plan", ["create", "edit"]), part("procurement_escalations", "Told by email when someone misses a material deadline", ["view"])], { show: "material_order_plan.view" }),
       tab("Material needs", ["material_requirements.view"], [part("material_requirements", "Material needs", ["create", "delete"])], { show: "material_needs_list.view" })
     ] }),
     tab("Requisitions", ["requisitions.view"], [part("requisitions", "Requests", ["view", "create", "edit", "approve"]), also("purchase_orders", "Make a purchase order from a request", ["create"])], { label: "Requests" }),

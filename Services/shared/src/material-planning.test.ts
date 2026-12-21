@@ -14,13 +14,24 @@ describe("material planning", () => {
     expect(result.get("blockB")).toMatchObject({ status: "Not due yet", short_qty: 10, covered_qty: 5, order_by: "2027-03-22" });
   });
 
-  it("moves from not due, to order soon, to order now, to too late", () => {
+  it("moves from not due, to order soon, to overdue, to too late", () => {
     const requirement = [need("rebar", 12, "2027-02-15")];
-    expect(plan(requirement, 0, [], "2027-01-10").get("rebar")).toMatchObject({ status: "Not due yet", order_by: "2027-01-22" });
+    expect(plan(requirement, 0, [], "2027-01-10").get("rebar")).toMatchObject({ status: "Not due yet", order_by: "2027-01-22", request_by: "2027-01-22" });
     expect(plan(requirement, 0, [], "2027-01-16").get("rebar")!.status).toBe("Order soon");
-    expect(plan(requirement, 0, [], "2027-01-22").get("rebar")!.status).toBe("Order now");
-    expect(plan(requirement, 0, [], "2027-01-25").get("rebar")!.status).toBe("Order now");
+    expect(plan(requirement, 0, [], "2027-01-22").get("rebar")!.status).toBe("Overdue");
+    expect(plan(requirement, 0, [], "2027-01-25").get("rebar")!.status).toBe("Overdue");
     expect(plan(requirement, 0, [], "2027-01-26").get("rebar")!.status).toBe("Too late");
+  });
+
+  it("works back from the order date through quotes and approval to the day the request must be raised", () => {
+    const requirement = [need("rebar", 12, "2027-02-15")];
+    const at = (today: string) => planMaterials(requirement, new Map([[steel, 0]]), [], { ...options(today), approvalDays: 2, quoteDays: 3 }).get("rebar")!;
+    expect(at("2027-01-05")).toMatchObject({ status: "Not due yet", order_by: "2027-01-22", approve_by: "2027-01-19", request_by: "2027-01-17" });
+    expect(at("2027-01-10")!.status).toBe("Order soon");
+    expect(at("2027-01-17")!.status).toBe("Order now");
+    expect(at("2027-01-21")!.status).toBe("Order now");
+    expect(at("2027-01-22")!.status).toBe("Overdue");
+    expect(at("2027-01-26")!.status).toBe("Too late");
   });
 
   it("uses open orders by delivery date and flags deliveries after the need-by date", () => {
@@ -39,12 +50,15 @@ describe("material planning", () => {
 
   it("turns uncovered lines into activity blockers, with the delivery date when ordered", () => {
     const line = (id: string, activity_id: string | null, status: MaterialPlanLine["status"], extra: Partial<MaterialPlanLine> = {}) =>
-      ({ id, activity_id, status, material_name: "Rebar", unit_code: "t", need_by: "2027-02-15", order_by: "2027-01-22", covered_qty: 0, requested_qty: 0, short_qty: 4, arrives: null, ...extra });
+      ({ id, activity_id, status, material_name: "Rebar", unit_code: "t", need_by: "2027-02-15", order_by: "2027-01-22", approve_by: "2027-01-19", request_by: "2027-01-17", covered_qty: 0, requested_qty: 0, short_qty: 4, arrives: null, ...extra });
     const result = materialBlockers([
-      line("1", "pour", "Covered"), line("2", null, "Order now"), line("3", "pour", "Order now"),
+      line("1", "pour", "Covered"), line("2", null, "Order now"), line("3", "pour", "Order now"), line("6", "pour", "Overdue"),
       line("4", "rebar", "On order", { arrives: "2027-02-10", short_qty: 0 }), line("5", "rebar", "Delivery late", { arrives: "2027-02-20", short_qty: 0 })
     ]);
-    expect(result.get("pour")).toEqual([{ kind: "material", text: "Rebar: short 4 t — order now, order by 2027-01-22" }]);
+    expect(result.get("pour")).toEqual([
+      { kind: "material", text: "Rebar: short 4 t — order now, request by 2027-01-17" },
+      { kind: "material", text: "Rebar: short 4 t — overdue, order by 2027-01-22" }
+    ]);
     expect(result.get("rebar")).toEqual([
       { kind: "material", text: "Rebar: on order, arrives 2027-02-10", until: "2027-02-10" },
       { kind: "material", text: "Rebar: on order but arrives 2027-02-20, after it is needed (2027-02-15)" }

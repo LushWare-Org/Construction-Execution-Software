@@ -25,7 +25,8 @@
       "name": "resources",
       "port": 4003,
       "publicRoutes": [
-        "/api/public/jobs/material-alerts"
+        "/api/public/jobs/material-alerts",
+        "/api/public/jobs/procurement-reminders"
       ]
     },
     {

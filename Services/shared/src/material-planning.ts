@@ -1,6 +1,6 @@
-export type MaterialAlert = "Covered" | "On order" | "Requested" | "Delivery late" | "Not due yet" | "Order soon" | "Order now" | "Too late" | "No date";
+export type MaterialAlert = "Covered" | "On order" | "Requested" | "Delivery late" | "Not due yet" | "Order soon" | "Order now" | "Overdue" | "Too late" | "No date";
 
-export const URGENT_MATERIAL_ALERTS: readonly MaterialAlert[] = ["Too late", "Order now", "Delivery late", "Order soon", "No date"];
+export const URGENT_MATERIAL_ALERTS: readonly MaterialAlert[] = ["Too late", "Overdue", "Order now", "Delivery late", "Order soon", "No date"];
 
 export interface PlanRequirement { id: string; material_id: string; qty: number; need_by: string | null }
 export interface PlanOrder { material_id: string; qty: number; arrives: string | null }
@@ -9,6 +9,8 @@ export interface MaterialPlanOptions {
   today: string;
   leadTimeDays: ReadonlyMap<string, number>;
   bufferDays: number;
+  approvalDays?: number;
+  quoteDays?: number;
   soonDays?: number;
   pending?: readonly PlanPending[];
 }
@@ -16,6 +18,8 @@ export interface MaterialPlanLine {
   id: string;
   need_by: string | null;
   order_by: string | null;
+  approve_by: string | null;
+  request_by: string | null;
   covered_qty: number;
   requested_qty: number;
   short_qty: number;
@@ -24,6 +28,13 @@ export interface MaterialPlanLine {
 }
 
 export interface MaterialBlocker { kind: "material"; text: string; until?: string }
+
+const REQUEST_STAGE: ReadonlySet<MaterialAlert> = new Set(["Not due yet", "Order soon", "Order now"]);
+
+function deadlineText(line: Pick<MaterialPlanLine, "status" | "order_by" | "request_by">) {
+  if (REQUEST_STAGE.has(line.status) && line.request_by) return `, request by ${line.request_by}`;
+  return line.order_by ? `, order by ${line.order_by}` : "";
+}
 
 export function materialBlockers(lines: ReadonlyArray<MaterialPlanLine & { activity_id: string | null; material_name: string; unit_code?: string | null }>): Map<string, MaterialBlocker[]> {
   const result = new Map<string, MaterialBlocker[]>();
@@ -36,7 +47,7 @@ export function materialBlockers(lines: ReadonlyArray<MaterialPlanLine & { activ
         ? { kind: "material", text: `${line.material_name}: ${+line.requested_qty.toFixed(3)}${unit} requested, not ordered yet${line.order_by ? ` — order by ${line.order_by}` : ""}` }
       : line.status === "Delivery late"
         ? { kind: "material", text: `${line.material_name}: on order but arrives ${line.arrives}, after it is needed (${line.need_by})` }
-        : { kind: "material", text: `${line.material_name}: short ${+line.short_qty.toFixed(3)}${unit} — ${line.status.toLowerCase()}${line.order_by ? `, order by ${line.order_by}` : ""}` };
+        : { kind: "material", text: `${line.material_name}: short ${+line.short_qty.toFixed(3)}${unit} — ${line.status.toLowerCase()}${deadlineText(line)}` };
     result.set(line.activity_id, [...(result.get(line.activity_id) ?? []), blocker]);
   }
   return result;
@@ -52,6 +63,8 @@ export function planMaterials(
   options: MaterialPlanOptions
 ): Map<string, MaterialPlanLine> {
   const soonDays = options.soonDays ?? 7;
+  const approvalDays = Math.max(0, options.approvalDays ?? 0);
+  const quoteDays = Math.max(0, options.quoteDays ?? 0);
   const result = new Map<string, MaterialPlanLine>();
   const byMaterial = new Map<string, PlanRequirement[]>();
   for (const requirement of requirements) byMaterial.set(requirement.material_id, [...(byMaterial.get(requirement.material_id) ?? []), requirement]);
@@ -84,16 +97,19 @@ export function planMaterials(
       const short = remaining > EPSILON ? remaining : 0;
       const requestedQty = requested > EPSILON ? requested : 0;
       const orderBy = needBy ? addDays(needBy, -(lead + options.bufferDays)) : null;
+      const approveBy = orderBy ? addDays(orderBy, -quoteDays) : null;
+      const requestBy = approveBy ? addDays(approveBy, -approvalDays) : null;
       const status: MaterialAlert = short > 0
         ? !needBy ? "No date"
           : addDays(options.today, lead) > needBy ? "Too late"
-          : options.today >= orderBy! ? "Order now"
-          : orderBy! <= addDays(options.today, soonDays) ? "Order soon"
+          : options.today >= orderBy! ? "Overdue"
+          : options.today >= requestBy! ? "Order now"
+          : requestBy! <= addDays(options.today, soonDays) ? "Order soon"
           : "Not due yet"
         : requestedQty > 0 ? "Requested"
         : arrives ? (needBy && arrives > needBy ? "Delivery late" : "On order")
         : "Covered";
-      result.set(need.id, { id: need.id, need_by: needBy, order_by: orderBy, covered_qty: Math.max(0, need.qty) - short - requestedQty, requested_qty: requestedQty, short_qty: short, arrives, status });
+      result.set(need.id, { id: need.id, need_by: needBy, order_by: orderBy, approve_by: approveBy, request_by: requestBy, covered_qty: Math.max(0, need.qty) - short - requestedQty, requested_qty: requestedQty, short_qty: short, arrives, status });
     }
   }
   return result;

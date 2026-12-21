@@ -80,9 +80,30 @@ export interface ProjectSettings {
   work_days: number[];
   progress_method: ProgressMethod;
   material_buffer_days: number;
+  approval_days: number;
+  quote_days: number;
+  escalate_pm_days: number;
+  escalate_director_days: number;
+  procurement_owner_id: string | null;
+  auto_draft_requisitions: boolean;
+  receipt_tolerance_pct: number;
+  delivery_address: string;
+  delivery_hours: string;
+  site_contact_name: string;
+  site_contact_phone: string;
   updated_by: string;
   created_at: string | null;
   updated_at: string | null;
+}
+
+export type ProjectSettingsInput = Pick<ProjectSettings, "name" | "timezone" | "currency" | "notes" | "wbs_max_depth" | "work_days" | "progress_method" | "material_buffer_days" | "approval_days" | "quote_days" | "escalate_pm_days" | "escalate_director_days" | "procurement_owner_id" | "auto_draft_requisitions" | "receipt_tolerance_pct" | "delivery_address" | "delivery_hours" | "site_contact_name" | "site_contact_phone">;
+
+export interface StoreInput {
+  name: string;
+  keeper_user_id: string | null;
+  location_id: string | null;
+  contact_phone: string | null;
+  delivery_address: string | null;
 }
 
 export interface PublicBranding {
@@ -238,17 +259,29 @@ export interface SequencePlan {
   new_links: number;
   holds_added?: number;
 }
-export type MaterialAlert = "Covered" | "On order" | "Requested" | "Delivery late" | "Not due yet" | "Order soon" | "Order now" | "Too late" | "No date";
+export type MaterialAlert = "Covered" | "On order" | "Requested" | "Delivery late" | "Not due yet" | "Order soon" | "Order now" | "Overdue" | "Too late" | "No date";
 export interface MaterialPlanLine {
   id: string; material_id: string; material_code: string; material_name: string; unit_code: string | null; lead_time_days: number; supplier_name: string | null;
-  qty: number; covered_qty: number; requested_qty: number; short_qty: number; need_by: string | null; order_by: string | null; arrives: string | null; status: MaterialAlert;
+  qty: number; covered_qty: number; requested_qty: number; short_qty: number; need_by: string | null; order_by: string | null; approve_by: string | null; request_by: string | null; arrives: string | null; status: MaterialAlert;
   activity_id: string | null; activity_code: string | null; activity_title: string | null; activity_status: string | null; boq_item_no: string | null;
+  category: string; owner_id: string | null; owner_name: string | null; owner_source: "line" | "category" | "project" | null;
 }
 export interface ReorderLine {
   material_id: string; material_code: string; material_name: string; unit_code: string | null; lead_time_days: number; supplier_name: string | null;
   min_qty: number; reorder_qty: number | null; on_hand: number; incoming: number; due_use: number; projected: number; suggested_qty: number; below: boolean;
+  category: string; owner_id: string | null; owner_name: string | null;
 }
-export interface MaterialPlan { today: string; buffer_days: number; lines: MaterialPlanLine[]; reorders: ReorderLine[] }
+export interface MaterialPlan { today: string; buffer_days: number; approval_days: number; quote_days: number; lines: MaterialPlanLine[]; reorders: ReorderLine[] }
+export type ProcurementStage = "raise" | "approve_request" | "create_po" | "approve_po" | "reorder" | "confirm_delivery" | "delivery_overdue";
+export interface ProcurementActionItem {
+  key: string; stage: ProcurementStage; label: string; what: string; document: string | null; document_id: string | null;
+  due_on: string; days_late: number; level: 0 | 1 | 2; too_late: boolean; mine: boolean; escalated: boolean;
+  snoozed: boolean; snoozed_until: string | null; note: string; owner_names: string[]; snooze_limit: string;
+}
+export interface ProcurementOwners {
+  categories: Array<{ category: string; user_id: string | null; user_name: string | null }>;
+  members: Array<{ user_id: string; name: string; role_name: string | null }>;
+}
 export interface SupplierMaterial { supplier_id: string; material_id: string; lead_time_days: number; rate: number | null; preferred: boolean; supplier_name: string }
 export interface ReadinessBlocker { kind: "predecessor" | "gap" | "material" | "approval"; text: string; until?: string }
 export const LINK_TYPE_LABELS: Record<LinkType, string> = {
@@ -682,7 +715,7 @@ export const api = {
   setCrewMembers: (crewId: string, workerIds: string[]) =>
     request<CrewMember[]>(`/resources/company/crews/${crewId}/members`, { method: "PUT", body: JSON.stringify({ worker_ids: workerIds }) }),
   listLocations: (projectId: string) => request<TreeRecord[]>(`/projects/${projectId}/locations`),
-  createLocation: (projectId: string, input: { parent_id?: string | null; code: string; name: string; type: "site" | "building" | "level" | "zone" }) =>
+  createLocation: (projectId: string, input: { parent_id?: string | null; name: string; type: "site" | "building" | "level" | "zone" }) =>
     request<TreeRecord>(`/projects/${projectId}/locations`, { method: "POST", body: JSON.stringify(input) }),
   updateLocation: (projectId: string, id: string, input: Record<string, unknown>) =>
     request<TreeRecord>(`/projects/${projectId}/locations/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
@@ -810,6 +843,15 @@ export const api = {
   createMaterialRequirement: (projectId: string, input: { material_id?: string | null; boq_item_id?: string | null; activity_id?: string | null; qty: number; need_by?: string | null }) =>
     request<Record<string, unknown>>(`/resources/projects/${projectId}/material-requirements`, { method: "POST", body: JSON.stringify(input) }),
   getMaterialPlan: (projectId: string) => request<MaterialPlan>(`/resources/projects/${projectId}/material-requirements/plan`),
+  getProcurementActions: (projectId: string) => request<{ today: string; items: ProcurementActionItem[] }>(`/resources/projects/${projectId}/procurement-actions`),
+  snoozeProcurementAction: (projectId: string, input: { key: string; until: string | null; note?: string }) =>
+    request<{ key: string; snoozed_until: string | null }>(`/resources/projects/${projectId}/procurement-actions/snooze`, { method: "POST", body: JSON.stringify(input) }),
+  getProcurementOwners: (projectId: string) => request<ProcurementOwners>(`/resources/projects/${projectId}/procurement-owners`),
+  setProcurementOwner: (projectId: string, category: string, userId: string | null) =>
+    request<{ category: string; user_id: string | null }>(`/resources/projects/${projectId}/procurement-owners`, { method: "PUT", body: JSON.stringify({ category, user_id: userId }) }),
+  setRequirementOwner: (projectId: string, requirementId: string, ownerId: string | null) =>
+    request<{ id: string; owner_id: string | null }>(`/resources/projects/${projectId}/material-requirements/${requirementId}/owner`, { method: "PUT", body: JSON.stringify({ owner_id: ownerId }) }),
+  getEmailStatus: () => request<{ configured: boolean }>("/platform/notifications/email-status"),
   listReorderLevels: (projectId: string) => request<ReorderLine[]>(`/resources/projects/${projectId}/stock/reorder-levels`),
   setReorderLevel: (projectId: string, materialId: string, input: { min_qty: number; reorder_qty: number | null }) =>
     request<Record<string, unknown>>(`/resources/projects/${projectId}/stock/reorder-levels/${materialId}`, { method: "PUT", body: JSON.stringify(input) }),
@@ -826,8 +868,12 @@ export const api = {
   approvePurchaseOrder: (projectId: string, poId: string) =>
     request<Record<string, unknown>>(`/resources/projects/${projectId}/purchase-orders/${poId}/approve`, { method: "POST" }),
   listStores: (projectId: string) => request<Array<Record<string, unknown>>>(`/resources/projects/${projectId}/stores`),
-  createStore: (projectId: string, input: { code: string; name: string }) =>
+  createStore: (projectId: string, input: StoreInput) =>
     request<Record<string, unknown>>(`/resources/projects/${projectId}/stores`, { method: "POST", body: JSON.stringify(input) }),
+  updateStore: (projectId: string, storeId: string, input: StoreInput) =>
+    request<Record<string, unknown>>(`/resources/projects/${projectId}/stores/${storeId}`, { method: "PATCH", body: JSON.stringify(input) }),
+  setPurchaseOrderDeliverTo: (projectId: string, poId: string, storeId: string | null) =>
+    request<Record<string, unknown>>(`/resources/projects/${projectId}/purchase-orders/${poId}/deliver-to`, { method: "PUT", body: JSON.stringify({ store_id: storeId }) }),
   listStock: (projectId: string) => request<Array<Record<string, unknown>>>(`/resources/projects/${projectId}/stock`),
   postStockMovement: (projectId: string, movement: "issue" | "transfer" | "return" | "adjust" | "receipt", input: Record<string, unknown>) =>
     request<Record<string, unknown>>(`/resources/projects/${projectId}/stock/${movement}`, { method: "POST", body: JSON.stringify(input) }),
@@ -853,7 +899,7 @@ export const api = {
   listLabourRates: () => request<Array<Record<string, unknown>>>("/cost/company/labour-rates"),
   listEquipmentRates: () => request<Array<Record<string, unknown>>>("/cost/company/equipment-rates"),
   getProjectSettings: (projectId: string) => request<ProjectSettings>(`/projects/${projectId}/settings`),
-  saveProjectSettings: (projectId: string, input: Pick<ProjectSettings, "name" | "timezone" | "currency" | "notes" | "wbs_max_depth" | "work_days" | "progress_method" | "material_buffer_days">) =>
+  saveProjectSettings: (projectId: string, input: ProjectSettingsInput) =>
     request<ProjectSettings>(`/projects/${projectId}/settings`, { method: "PUT", body: JSON.stringify(input) }),
   listProjectMemberships: (projectId: string) => request<ProjectMembership[]>(`/projects/${projectId}/memberships`),
   listProjectPeople: (projectId: string) => request<Array<{ id: string; email: string; full_name: string }>>(`/projects/${projectId}/people`),

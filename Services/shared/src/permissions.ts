@@ -30,7 +30,7 @@ export const PERMISSION_MODULES = [
   "cost_items", "progress_entries", "site_issues", "inspections", "support_requests", "attachments", "notifications",
   "labour_rates", "equipment_rates",
   "work_constraints", "schedule_timeline", "schedule_links", "cost_budget", "cost_committed", "cost_spent", "workforce_people",
-  "equipment_plant", "material_order_plan", "project_details", "work_templates", "job_guide", "progress_page", "material_needs_list",
+  "equipment_plant", "material_order_plan", "project_details", "work_templates", "job_guide", "progress_page", "material_needs_list", "procurement_escalations",
   "dash_numbers", "dash_needs", "dash_start", "dash_tour", "dash_setup", "dash_readiness", "dash_status", "dash_money", "dash_orders"
 ] as const;
 
