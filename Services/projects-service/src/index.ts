@@ -10,7 +10,7 @@ import { registerMoveRoutes } from "./move-routes.js";
 const service = createService("projects", 4001);
 const { app, db, projectContext } = service;
 
-const projectSelect = { id: true, name: true, status: true, created_by: true, created_at: true, updated_at: true } as const;
+const projectSelect = { id: true, name: true, code: true, status: true, created_by: true, created_at: true, updated_at: true } as const;
 const statusSchema = z.enum(["planning", "active", "on_hold", "completed", "cancelled"]);
 const createProjectSchema = z.object({ name: z.string().trim().min(1).max(200), status: statusSchema.optional() });
 const updateProjectSchema = createProjectSchema.partial().refine((value) => Object.keys(value).length > 0, "Provide at least one field to update");
@@ -22,8 +22,20 @@ const projectSettingsSchema = z.object({
   wbs_max_depth: z.number().int().min(1).max(10).optional(),
   work_days: z.array(z.number().int().min(1).max(7)).min(1).max(7).transform((days) => [...new Set(days)].sort()).optional(),
   progress_method: z.enum(["duration", "budget", "manual"]).optional(),
-  material_buffer_days: z.number().int().min(0).max(60).optional()
-});
+  material_buffer_days: z.number().int().min(0).max(60).optional(),
+  approval_days: z.number().int().min(0).max(30).optional(),
+  quote_days: z.number().int().min(0).max(30).optional(),
+  escalate_pm_days: z.number().int().min(1).max(30).optional(),
+  escalate_director_days: z.number().int().min(1).max(60).optional(),
+  procurement_owner_id: z.uuid().nullable().optional(),
+  auto_draft_requisitions: z.boolean().optional(),
+  receipt_tolerance_pct: z.number().int().min(0).max(50).optional(),
+  delivery_address: z.string().trim().max(500).optional(),
+  delivery_hours: z.string().trim().max(200).optional(),
+  site_contact_name: z.string().trim().max(200).optional(),
+  site_contact_phone: z.string().trim().max(50).optional()
+}).refine((value) => value.escalate_pm_days === undefined || value.escalate_director_days === undefined || value.escalate_director_days > value.escalate_pm_days,
+  { message: "Tell the director later than the project manager", path: ["escalate_director_days"] });
 const membershipIdSchema = z.object({ membershipId: z.uuid() });
 const roleKeySchema = z.string().trim().min(1).max(100);
 const createMembershipSchema = z.object({ email: z.string().trim().toLowerCase().pipe(z.email()).optional(), user_id: z.uuid().optional(), role: projectRoleSchema.optional(), role_key: roleKeySchema.optional() })
@@ -31,7 +43,7 @@ const createMembershipSchema = z.object({ email: z.string().trim().toLowerCase()
   .refine((value) => value.email || value.user_id, "Choose a person");
 const updateMembershipSchema = z.object({ role: projectRoleSchema.optional(), role_key: roleKeySchema.optional() })
   .refine((value) => value.role || value.role_key, "Choose a role");
-const projectSettingsSelect = { project_id: true, name: true, timezone: true, currency: true, notes: true, wbs_max_depth: true, work_days: true, progress_method: true, material_buffer_days: true, updated_by: true, created_at: true, updated_at: true } as const;
+const projectSettingsSelect = { project_id: true, name: true, timezone: true, currency: true, notes: true, wbs_max_depth: true, work_days: true, progress_method: true, material_buffer_days: true, approval_days: true, quote_days: true, escalate_pm_days: true, escalate_director_days: true, procurement_owner_id: true, auto_draft_requisitions: true, receipt_tolerance_pct: true, delivery_address: true, delivery_hours: true, site_contact_name: true, site_contact_phone: true, updated_by: true, created_at: true, updated_at: true } as const;
 const membershipSelect = { id: true, project_id: true, user_id: true, role: true, role_id: true, created_at: true, user: { select: { email: true, full_name: true } }, role_ref: { select: { key: true, name: true } } } as const;
 type ProjectRole = z.infer<typeof projectRoleSchema>;
 
@@ -89,14 +101,18 @@ app.get("/projects/:projectId/settings", async (request, reply) => {
   const context = await projectContext(request, reply, "projects.view");
   if (!context) return;
   const settings = await db.projectSettings.findUnique({ where: { project_id: context.projectId }, select: projectSettingsSelect });
-  return settings ?? { project_id: context.projectId, name: "", timezone: "UTC", currency: "USD", notes: "", wbs_max_depth: 5, work_days: [1, 2, 3, 4, 5, 6], progress_method: "duration", material_buffer_days: 3, updated_by: context.userId, created_at: null, updated_at: null };
+  return settings ?? { project_id: context.projectId, name: "", timezone: "UTC", currency: "USD", notes: "", wbs_max_depth: 5, work_days: [1, 2, 3, 4, 5, 6], progress_method: "duration", material_buffer_days: 3, approval_days: 2, quote_days: 3, escalate_pm_days: 2, escalate_director_days: 5, procurement_owner_id: null, auto_draft_requisitions: true, receipt_tolerance_pct: 0, delivery_address: "", delivery_hours: "", site_contact_name: "", site_contact_phone: "", updated_by: context.userId, created_at: null, updated_at: null };
 });
 
 app.put("/projects/:projectId/settings", async (request, reply) => {
   const context = await projectContext(request, reply, "projects.edit");
   if (!context) return;
   const parsed = projectSettingsSchema.safeParse(request.body);
-  if (!parsed.success) return reply.code(400).send({ error: "Invalid project settings", details: z.flattenError(parsed.error) });
+  if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues.find((issue) => issue.code === "custom")?.message ?? "Invalid project settings", details: z.flattenError(parsed.error) });
+  if (parsed.data.procurement_owner_id) {
+    const member = await db.projectMembership.findUnique({ where: { project_id_user_id: { project_id: context.projectId, user_id: parsed.data.procurement_owner_id } }, select: { id: true } });
+    if (!member) return reply.code(400).send({ error: "The default buyer must be on this project" });
+  }
   return db.projectSettings.upsert({
     where: { project_id: context.projectId },
     create: { ...parsed.data, project_id: context.projectId, updated_by: context.userId },

@@ -22,7 +22,7 @@ function nginxConfig(registry) {
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
-    proxy_set_header X-Request-Id $request_id;
+    proxy_set_header X-Request-Id $request_id;${route.startsWith("/api/public/jobs/") ? "\n    proxy_read_timeout 300s;" : ""}
   }`)).join("\n\n");
   const locations = apiServices(registry).map((s) => `  location ${s.keepPrefix ? `/api/${s.name}` : `/api/${s.name}/`} {
     limit_req zone=api_limit burst=40 nodelay;

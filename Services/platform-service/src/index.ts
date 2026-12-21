@@ -245,7 +245,8 @@ app.post("/notifications/create", async (request, reply) => {
     entity_id: z.uuid().nullable().optional(),
     title: z.string().trim().min(1).max(300),
     message: z.string().trim().max(5000).nullable().optional(),
-    send_email: z.boolean().optional()
+    send_email: z.boolean().optional(),
+    email: z.object({ subject: z.string().trim().min(1).max(300), text: z.string().max(100_000), html: z.string().max(400_000) }).optional()
   }).safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "Invalid notification" });
   const rows = await db.$queryRaw<Array<Record<string, unknown>>>(Prisma.sql`
@@ -254,20 +255,32 @@ app.post("/notifications/create", async (request, reply) => {
     returning id, user_id, type, entity_type, entity_id, title, message, created_at
   `);
   const notification = rows[0];
+  let email: "sent" | "failed" | "off" = "off";
   if (parsed.data.send_email && mailTransport) {
     const users = await db.$queryRaw<Array<{ email: string }>>(Prisma.sql`select email from public.users where id = ${parsed.data.user_id}::uuid and is_active = true`);
     if (users[0]) {
-      await mailTransport.sendMail({
-        from: process.env.SMTP_FROM ?? "CEMS <noreply@example.com>",
-        to: users[0].email,
-        subject: parsed.data.title,
-        text: parsed.data.message ?? parsed.data.title,
-        html: `<p>${escapeHtml(parsed.data.message ?? parsed.data.title).replaceAll("\n", "<br>")}</p>`
-      });
-      await db.$executeRaw(Prisma.sql`update public.notifications set email_sent_at = now() where id = ${notification.id}::uuid`);
+      try {
+        await mailTransport.sendMail({
+          from: process.env.SMTP_FROM ?? "CEMS <noreply@example.com>",
+          to: users[0].email,
+          subject: parsed.data.email?.subject ?? parsed.data.title,
+          text: parsed.data.email?.text ?? parsed.data.message ?? parsed.data.title,
+          html: parsed.data.email?.html ?? `<p>${escapeHtml(parsed.data.message ?? parsed.data.title).replaceAll("\n", "<br>")}</p>`
+        });
+        await db.$executeRaw(Prisma.sql`update public.notifications set email_sent_at = now() where id = ${notification.id}::uuid`);
+        email = "sent";
+      } catch (error) {
+        request.log.error({ err: error, notification: notification.id }, "Notification email failed");
+        email = "failed";
+      }
     }
   }
-  return reply.code(201).send(notification);
+  return reply.code(201).send({ ...notification, email });
+});
+
+app.get("/notifications/email-status", async (request, reply) => {
+  if (!request.user?.id) return reply.code(401).send({ error: "Missing user context" });
+  return { configured: smtpConfigured };
 });
 
 app.post("/notifications/:id/read", async (request, reply) => {

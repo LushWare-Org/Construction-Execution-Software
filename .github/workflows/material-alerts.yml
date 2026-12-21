@@ -1,4 +1,4 @@
-name: Material order alerts
+name: Procurement reminders
 
 on:
   schedule:
@@ -30,10 +30,17 @@ jobs:
 
       - uses: google-github-actions/setup-gcloud@v2
 
-      - name: Send material order alerts
+      - name: Send procurement reminders
         run: |
           if [ -z "$JOB_TOKEN" ]; then echo "::error::Missing internal service token secret for $SERVICE"; exit 1; fi
           URL="$(gcloud run services describe "$SERVICE" --region "$REGION" --format 'value(status.url)')"
-          curl --fail-with-body --silent --show-error --retry 3 --retry-delay 15 --retry-all-errors \
-            -X POST -H "x-job-token: $JOB_TOKEN" "$URL/api/public/jobs/material-alerts" > result.json
-          echo "Material alerts on $SERVICE: $(cat result.json)" >> "$GITHUB_STEP_SUMMARY"
+          curl --fail-with-body --silent --show-error --retry 3 --retry-delay 15 --retry-all-errors --max-time 300 \
+            -X POST -H "x-job-token: $JOB_TOKEN" "$URL/api/public/jobs/procurement-reminders" > result.json
+          {
+            echo "### Procurement reminders on $SERVICE"
+            node -e 'const r=require("./result.json");for(const [k,v] of Object.entries(r))console.log(`- ${k.replaceAll("_"," ")}: ${v}`)'
+          } >> "$GITHUB_STEP_SUMMARY"
+          FAILED="$(node -e 'console.log(require("./result.json").emails_failed ?? 0)')"
+          OFF="$(node -e 'console.log(require("./result.json").emails_off ?? 0)')"
+          if [ "$FAILED" != "0" ]; then echo "::warning::$FAILED reminder emails failed to send — check the email (SMTP) settings"; fi
+          if [ "$OFF" != "0" ]; then echo "::warning::Email is not set up on $SERVICE — $OFF reminders only went to the app"; fi

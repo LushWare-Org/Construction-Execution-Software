@@ -13,6 +13,9 @@ import { Navbar } from "./Navbar";
 
 interface PreviewJob { key: string; name: string; permissions: string[] }
 
+const openingQuery = new URLSearchParams(window.location.search);
+const openingLink = { project: openingQuery.get("project"), tab: openingQuery.get("tab") };
+
 const statusLabels: Record<ApiWorkOrderStatus, OrderStatus> = { ready: "Ready", in_progress: "In progress", blocked: "Blocked", completed: "Complete" };
 
 function fromApiWorkOrder(order: ApiWorkOrder): WorkOrder {
@@ -93,10 +96,15 @@ export function WorkspaceShell({ branding, session, onSignOut }: { branding: Pub
   }, []);
 
   useEffect(() => {
+    const { project: linkedProject, tab: linkedTab } = openingLink;
+    if (linkedTab && moduleFromPath(window.location.pathname) === "Materials & Procurement") remember("tab.materials", linkedTab);
+    if (window.location.search) window.history.replaceState(window.history.state, "", window.location.pathname);
     api.listProjects().then(async (result) => {
       setProjects(result);
       const saved = localStorage.getItem(projectMemoryKey);
-      const initial = result.find((project) => project.id === saved) ?? result.find((project) => project.status === "active") ?? result[0];
+      const linked = result.find((project) => project.id === linkedProject);
+      if (linked) localStorage.setItem(projectMemoryKey, linked.id);
+      const initial = linked ?? result.find((project) => project.id === saved) ?? result.find((project) => project.status === "active") ?? result[0];
       if (initial) { setSelectedProjectId(initial.id); await loadProject(initial.id); }
     }).catch((error: Error) => setApiError(error.message)).finally(() => { setLoading(false); setAccessReady(true); });
   }, [loadProject, projectMemoryKey]);

@@ -11,17 +11,21 @@ const activeSchema = z.boolean().optional();
 
 const schemas = {
   units: z.object({ code: z.string().trim().regex(/^[A-Za-z0-9_.-]+$/).max(100), name: z.string().trim().min(1).max(200), active: activeSchema }),
-  "cost-codes": z.object({ parent_id: z.uuid().nullable().optional(), code: z.string().trim().regex(/^[A-Za-z0-9_-]+$/).max(100), name: z.string().trim().min(1).max(200), default_category: nullableText }),
-  trades: z.object({ code: z.string().trim().regex(/^[A-Za-z0-9_-]+$/).max(100), name: z.string().trim().min(1).max(200), active: activeSchema }),
-  workers: z.object({ employee_no: z.string().trim().min(1).max(100), name: z.string().trim().min(1).max(200), trade_id: z.uuid().nullable().optional(), employment_type: z.enum(["Employee", "Contractor", "Casual"]), active: activeSchema }),
-  crews: z.object({ code: z.string().trim().regex(/^[A-Za-z0-9_-]+$/).max(100), name: z.string().trim().min(1).max(200), trade_id: z.uuid().nullable().optional(), supervisor_user_id: z.uuid().nullable().optional(), active: activeSchema }),
-  equipment: z.object({ asset_tag: z.string().trim().min(1).max(100), name: z.string().trim().min(1).max(200), class: z.string().trim().min(1).max(100), ownership: z.enum(["Own", "Rented", "Leased"]), supplier_id: z.uuid().nullable().optional(), active: activeSchema }),
-  suppliers: z.object({ code: z.string().trim().regex(/^[A-Za-z0-9_-]+$/).max(100), name: z.string().trim().min(1).max(200), category: z.string().trim().min(1).max(100), contact_name: nullableText, phone: nullableText, email: z.string().trim().email().nullable().optional(), active: activeSchema }),
-  subcontractors: z.object({ code: z.string().trim().regex(/^[A-Za-z0-9_-]+$/).max(100), name: z.string().trim().min(1).max(200), trade_id: z.uuid().nullable().optional(), active: activeSchema }),
-  materials: z.object({ code: z.string().trim().regex(/^[A-Za-z0-9_-]+$/).max(100), name: z.string().trim().min(1).max(200), unit_id: z.uuid().nullable().optional(), stocked: z.boolean().optional(), lead_time_days: z.number().int().min(0).max(365).optional(), category: z.string().trim().min(1).max(100), active: activeSchema })
+  "cost-codes": z.object({ parent_id: z.uuid().nullable().optional(), name: z.string().trim().min(1).max(200), default_category: nullableText }),
+  trades: z.object({ name: z.string().trim().min(1).max(200), active: activeSchema }),
+  workers: z.object({ name: z.string().trim().min(1).max(200), trade_id: z.uuid().nullable().optional(), employment_type: z.enum(["Employee", "Contractor", "Casual"]), active: activeSchema }),
+  crews: z.object({ name: z.string().trim().min(1).max(200), trade_id: z.uuid().nullable().optional(), supervisor_user_id: z.uuid().nullable().optional(), active: activeSchema }),
+  equipment: z.object({ name: z.string().trim().min(1).max(200), class: z.string().trim().min(1).max(100), ownership: z.enum(["Own", "Rented", "Leased"]), supplier_id: z.uuid().nullable().optional(), active: activeSchema }),
+  suppliers: z.object({ name: z.string().trim().min(1).max(200), category: z.string().trim().min(1).max(100), contact_name: nullableText, phone: nullableText, email: z.string().trim().email().nullable().optional(), active: activeSchema }),
+  subcontractors: z.object({ name: z.string().trim().min(1).max(200), trade_id: z.uuid().nullable().optional(), active: activeSchema }),
+  materials: z.object({ name: z.string().trim().min(1).max(200), unit_id: z.uuid().nullable().optional(), stocked: z.boolean().optional(), lead_time_days: z.number().int().min(0).max(365).optional(), category: z.string().trim().min(1).max(100), active: activeSchema })
 } as const;
 
 type ResourceKey = keyof typeof schemas;
+
+const generatedCode: Partial<Record<ResourceKey, string>> = {
+  trades: "code", workers: "employee_no", crews: "code", equipment: "asset_tag", suppliers: "code", subcontractors: "code", materials: "code"
+};
 
 const models: Record<ResourceKey, string> = {
   units: "unit",
@@ -210,12 +214,13 @@ export function registerCompanyRoutes(service: Service) {
       if (params.data.resource === "cost-codes") {
         const rows = await db.$queryRaw<Array<Record<string, unknown>>>(Prisma.sql`
           insert into public.cost_codes (parent_id, code, name, default_category)
-          values (${parsed.data.parent_id ?? null}::uuid, ${parsed.data.code}, ${parsed.data.name}, ${parsed.data.default_category ?? null})
+          values (${parsed.data.parent_id ?? null}::uuid, '', ${parsed.data.name}, ${parsed.data.default_category ?? null})
           returning id, parent_id, code, name, default_category, path::text as path, created_at, updated_at
         `);
         return reply.code(201).send(rows[0]);
       }
-      return reply.code(201).send(await delegateOf(service, params.data.resource).create({ data: parsed.data }));
+      const codeField = generatedCode[params.data.resource];
+      return reply.code(201).send(await delegateOf(service, params.data.resource).create({ data: codeField ? { ...parsed.data, [codeField]: "" } : parsed.data }));
     } catch (error) {
       return errorResponse(error, reply);
     }

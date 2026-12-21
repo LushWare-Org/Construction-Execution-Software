@@ -51,7 +51,8 @@ Repository **Settings > Secrets and variables > Actions > New repository secret*
 | `PRODUCTION_AUTH_JWT_SECRET`, `PRODUCTION_INTERNAL_SERVICE_TOKEN` | printed by `gcp-setup.sh` |
 | `STAGING_DATABASE_URL`, `PRODUCTION_DATABASE_URL` | Supabase session pooler URIs |
 | Optional: `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, `CLOUDINARY_UPLOAD_FOLDER` | photo uploads |
-| Optional: `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | email notifications |
+| Optional: `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | email notifications and the morning procurement reminders (without them, reminders only show in the app) |
+| Optional: `APP_URL` | the address people open the app at, used for links in emails; only needed with a custom domain (defaults to the Cloud Run address) |
 
 ### 4. First deploy
 

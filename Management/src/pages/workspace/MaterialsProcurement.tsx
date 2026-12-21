@@ -1,8 +1,8 @@
 import { Fragment, useState, type FormEvent } from "react";
-import { ChevronRight, FileText, HardHat, Package } from "lucide-react";
+import { ChevronRight, FileText, HardHat, Package, Plus } from "lucide-react";
 import { api, type ActivityRecord, type MaterialAlert, type MaterialPlan, type MaterialPlanLine, type ReorderLine, type Row, type SupplierMaterial } from "../../lib/api";
 import {
-  Dialog, Empty, Hint, LineGrid, ModuleFrame, Notice, Pagination, Panel, Pill, ProgressBar, SearchToolbar, Select, TabBar, day, inputClass, labelClass,
+  Dialog, Empty, Hint, LineGrid, ModuleFrame, Notice, Pagination, Panel, Pill, primaryButtonClass, ProgressBar, SearchToolbar, Select, TabBar, day, inputClass, labelClass,
   RowsTable, money, num, remember, rowButton, secondaryButtonClass, takeRemembered, tdClass, text, today, useAction, useLoader, usePage, Req, FormTabs, type Column as SharedColumn, type GridColumn } from "./modules/components";
 import { useRefs, type Refs } from "./modules/refs";
 import { allowedSubTabs, allowedTabs, featureCatalog } from "./modules/features";
@@ -43,7 +43,7 @@ function FlowTabs({ items, active, onChange, counts }: { items: MaterialsTab[]; 
   </nav>;
 }
 
-export function MaterialsProcurement({ projectLabel, selectedProjectId, can, summary, onRefresh, onNavigate }: ModulePageProps) {
+export function MaterialsProcurement({ projectLabel, selectedProjectId, can, summary, onRefresh, onNavigate, user }: ModulePageProps) {
   const allowed = allowedTabs("Materials & Procurement", can);
   const visible = tabs.filter((tab) => allowed.includes(tab.key));
   const approvals = summary?.approvals;
@@ -51,7 +51,7 @@ export function MaterialsProcurement({ projectLabel, selectedProjectId, can, sum
   const tab = visible.some((item) => item.key === savedTab) ? savedTab : visible[0]?.key;
   const [receiveFrom, setReceiveFrom] = useState<Row | null>(null);
   const [startRequest] = useState(() => Boolean(takeRemembered("materials.newRequest")));
-  const refs = useRefs(selectedProjectId, ["materials", "units", "cost-codes", "wbs", "stores", "suppliers", "subcontractors"]);
+  const refs = useRefs(selectedProjectId, ["materials", "units", "cost-codes", "wbs", "stores", "suppliers", "subcontractors", "members", "locations"]);
   const counts = {
     Requisitions: can("requisitions.approve") ? approvals?.requisitions : undefined,
     "Purchase orders": can("purchase_orders.approve") ? approvals?.purchase_orders : undefined,
@@ -66,7 +66,7 @@ export function MaterialsProcurement({ projectLabel, selectedProjectId, can, sum
     download={selectedProjectId ? `/api/resources/projects/${selectedProjectId}/procurement/export.xlsx` : undefined} downloadLabel="Download all to Excel">
     {!selectedProjectId ? <Panel title="Materials" icon={Package}><Empty>Select a project first.</Empty></Panel> : <>
       <FlowTabs items={visible} active={tab ?? ""} onChange={setTab} counts={counts} />
-      {tab === "Requirements" && <RequirementsTab {...props} onNavigate={onNavigate} />}
+      {tab === "Requirements" && <RequirementsTab {...props} onNavigate={onNavigate} userId={user?.id ?? null} />}
       {tab === "Requisitions" && <RequisitionsTab {...props} startNew={startRequest} />}
       {tab === "Purchase orders" && <PurchaseOrdersTab {...props} onReceive={(po) => setReceiveFrom(po)} />}
       {tab === "Goods receipts" && <GoodsReceiptsTab {...props} />}
@@ -80,7 +80,7 @@ interface TabProps { projectId: string; can: Can; refs: Refs; onChanged: () => v
 
 const alertTone = materialAlertTone;
 const alertHelp = materialAlertHelp;
-const alertOrder: MaterialAlert[] = ["Too late", "Order now", "Delivery late", "Order soon", "No date", "Not due yet", "Requested", "On order", "Covered"];
+const alertOrder: MaterialAlert[] = ["Too late", "Overdue", "Order now", "Delivery late", "Order soon", "No date", "Not due yet", "Requested", "On order", "Covered"];
 const addDays = (date: string, days: number) => new Date(Date.parse(`${date.slice(0, 10)}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
 const deliveryCell = (row: Row) => <span>{num(row.lead_time_days)} days{row.supplier_name ? <small className="block text-xs text-slate-600">{text(row.supplier_name)}</small> : null}</span>;
 const requestable = needsOrdering;
@@ -89,7 +89,10 @@ type RequirementForm = typeof blankRequirement;
 
 const linkClass = "font-semibold text-blue-700 underline-offset-2 hover:underline";
 
-function RequirementsTab({ projectId, can, refs, onChanged, onNavigate }: TabProps & { onNavigate: ModulePageProps["onNavigate"] }) {
+const REQUEST_STAGE = new Set<MaterialAlert>(["Not due yet", "Order soon", "Order now"]);
+const ownerSourceText: Record<NonNullable<MaterialPlanLine["owner_source"]>, string> = { line: "set for this line", category: "buyer for this category", project: "project's default buyer" };
+
+function RequirementsTab({ projectId, can, refs, onChanged, onNavigate, userId }: TabProps & { onNavigate: ModulePageProps["onNavigate"]; userId: string | null }) {
   const go = (module: Parameters<typeof onNavigate>[0], memory: Array<[string, string]>) => { for (const [key, value] of memory) remember(key, value); onNavigate(module); };
   const list = useLoader(() => can("material_needs_list.view") ? api.listMaterialRequirements(projectId) : Promise.resolve([] as Row[]), [projectId], [] as Row[]);
   const plan = useLoader(() => can("material_order_plan.view") ? api.getMaterialPlan(projectId) : Promise.resolve(null), [projectId], null as MaterialPlan | null);
@@ -104,14 +107,24 @@ function RequirementsTab({ projectId, can, refs, onChanged, onNavigate }: TabPro
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<MaterialAlert | "">("");
   const [requestLines, setRequestLines] = useState<RequisitionLine[] | null>(null);
+  const [mineOnly, setMineOnly] = useState(false);
+  const [ownerFor, setOwnerFor] = useState<MaterialPlanLine | null>(null);
+  const [ownerChoice, setOwnerChoice] = useState("");
   const lines = plan.data?.lines ?? [];
   const urgent = lines.filter(requestable);
   const belowMinimum = (plan.data?.reorders ?? []).filter((line) => line.below);
   const countOf = (status: MaterialAlert) => lines.filter((line) => line.status === status).length;
-  const shownLines = lines.filter((line) => (!statusFilter || line.status === statusFilter)
-    && `${line.material_code} ${line.material_name} ${line.activity_code ?? ""} ${line.activity_title ?? ""} ${line.boq_item_no ?? ""}`.toLowerCase().includes(search.toLowerCase()));
+  const mineCount = lines.filter((line) => line.owner_id === userId && line.short_qty > 0).length;
+  const shownLines = lines.filter((line) => (!statusFilter || line.status === statusFilter) && (!mineOnly || line.owner_id === userId)
+    && `${line.material_code} ${line.material_name} ${line.activity_code ?? ""} ${line.activity_title ?? ""} ${line.boq_item_no ?? ""} ${line.owner_name ?? ""}`.toLowerCase().includes(search.toLowerCase()));
   const shownRequirements = list.data.filter((row) => `${row.material_code ?? ""} ${row.material_name ?? ""} ${row.boq_item_no ?? ""} ${row.activity_title ?? ""}`.toLowerCase().includes(search.toLowerCase()));
-  const fromPlan = (line: MaterialPlanLine): RequisitionLine => ({ material_id: line.material_id, qty: line.short_qty, need_by: line.need_by });
+  const fromPlan = (line: MaterialPlanLine): RequisitionLine => ({ material_id: line.material_id, qty: line.short_qty, need_by: line.need_by, material_requirement_id: line.id });
+  const canSetOwner = can("material_requirements.create");
+  async function saveOwner(event: FormEvent) {
+    event.preventDefault();
+    if (!ownerFor) return;
+    if (await action.run(() => api.setRequirementOwner(projectId, ownerFor.id, ownerChoice || null), ownerChoice ? "Owner changed. Reminders for this line now go to them." : "Line owner cleared. It now follows the category or project buyer.") !== undefined) { setOwnerFor(null); void plan.reload(); }
+  }
   const fromReorder = (line: ReorderLine): RequisitionLine => ({ material_id: line.material_id, qty: line.suggested_qty, need_by: null });
   const urgentCount = urgent.length + belowMinimum.length;
   const reloadAll = () => { void list.reload(); void plan.reload(); onChanged(); };
@@ -145,12 +158,21 @@ function RequirementsTab({ projectId, can, refs, onChanged, onNavigate }: TabPro
     </Panel>}
     {requirementTab === "Order plan" && <Panel title="Order plan" icon={Package} action={urgentCount && can("requisitions.create") ? `Request all ${urgentCount} urgent` : undefined} onAction={() => setRequestLines([...urgent.map(fromPlan), ...belowMinimum.map(fromReorder)])} primaryAction>
       <div className="grid gap-3 p-4">
-        <p className="text-sm text-slate-700">Order by = needed on site − delivery time − <strong>{num(plan.data?.buffer_days ?? 0)} safety days</strong>.{" "}
+        <p className="text-sm text-slate-700"><strong>Order by</strong> = needed on site − delivery time − {num(plan.data?.buffer_days ?? 0)} safety days.{" "}
+          <strong>Raise by</strong> = order by − {num(plan.data?.quote_days ?? 0)} days for prices − {num(plan.data?.approval_days ?? 0)} days for approval. The owner of each line is reminded by email every morning until it is done.{" "}
           <button type="button" className={linkClass} onClick={() => go("Company & Project Setup", [["tab.setup", "All lists"], ["setup.list", "materials"]])}>Change delivery times →</button>{" "}
-          <button type="button" className={linkClass} onClick={() => go("Settings", [["tab.settings", "Project configuration"]])}>Change safety days →</button></p>
-        <div className="flex flex-wrap gap-2">{alertOrder.filter((status) => countOf(status) > 0).map((status) => <button key={status} type="button" title={alertHelp[status]} aria-pressed={statusFilter === status} onClick={() => setStatusFilter(statusFilter === status ? "" : status)} className={`inline-flex min-h-10 items-center rounded-full ${statusFilter === status ? "ring-2 ring-[#173b63] ring-offset-1" : ""}`}>
-          <Pill tone={alertTone[status]}>{status} · {countOf(status)}</Pill>
-        </button>)}</div>
+          <button type="button" className={linkClass} onClick={() => go("Settings", [["tab.settings", "Project configuration"]])}>Change the rules and buyers →</button></p>
+        <div className="flex flex-wrap gap-2">
+          {userId && mineCount > 0 && <button type="button" aria-pressed={mineOnly} onClick={() => setMineOnly(!mineOnly)} className={`inline-flex min-h-10 items-center rounded-full ${mineOnly ? "ring-2 ring-[#173b63] ring-offset-1" : ""}`}><Pill tone="blue">Mine · {mineCount}</Pill></button>}
+          {alertOrder.filter((status) => countOf(status) > 0).map((status) => <button key={status} type="button" title={alertHelp[status]} aria-pressed={statusFilter === status} onClick={() => setStatusFilter(statusFilter === status ? "" : status)} className={`inline-flex min-h-10 items-center rounded-full ${statusFilter === status ? "ring-2 ring-[#173b63] ring-offset-1" : ""}`}>
+            <Pill tone={alertTone[status]}>{status} · {countOf(status)}</Pill>
+          </button>)}
+        </div>
+        {ownerFor && <form onSubmit={saveOwner} className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:grid-cols-[1fr_auto] sm:items-end">
+          <label className={labelClass}>Who orders {ownerFor.material_name}{ownerFor.activity_code ? ` for ${ownerFor.activity_code}` : ""}?
+            <Select value={ownerChoice} onChange={setOwnerChoice} options={refs.options("members")} placeholder="Follow the category or project buyer" /></label>
+          <span className="flex gap-2"><button type="submit" disabled={action.busy} className={primaryButtonClass}>Save</button><button type="button" onClick={() => setOwnerFor(null)} className={secondaryButtonClass}>Cancel</button></span>
+        </form>}
         <SearchToolbar value={search} onChange={setSearch} placeholder="Search material or activity" />
       </div>
       <RowsTable rows={shownLines as unknown as Row[]} empty={plan.loading ? "Loading…" : lines.length ? "Nothing matches." : "No material needs yet. Add them under Material needs."} columns={[
@@ -160,10 +182,22 @@ function RequirementsTab({ projectId, can, refs, onChanged, onNavigate }: TabPro
         { label: "Needed", right: true, render: (row) => `${num(row.qty)} ${text(row.unit_code, "")}` },
         { label: "Still to order", right: true, render: (row) => <span>{Number(row.short_qty) > 0 ? <strong className="text-red-700">{num(row.short_qty)}</strong> : "—"}{Number(row.requested_qty) > 0 ? <small className="block text-xs text-slate-600">{num(row.requested_qty)} requested</small> : null}</span> },
         { label: "Needed on site", render: (row) => <span>{day(row.need_by)}{Boolean(row.activity_code && row.need_by) && <small className="block text-xs text-slate-600">activity start</small>}</span> },
-        { label: "Order by", render: (row) => { const line = row as unknown as MaterialPlanLine; return line.short_qty > 0 && line.order_by ? <span className={line.order_by <= (plan.data?.today ?? today()) ? "font-semibold text-red-700" : ""}>{day(line.order_by)}</span> : "—"; } },
+        { label: "Deadline", render: (row) => {
+          const line = row as unknown as MaterialPlanLine;
+          if (line.short_qty <= 0 || !line.order_by) return "—";
+          const raising = REQUEST_STAGE.has(line.status) && line.request_by;
+          const date = raising ? line.request_by! : line.order_by;
+          return <span className={date <= (plan.data?.today ?? today()) ? "font-semibold text-red-700" : ""}>{day(date)}<small className="block text-xs font-normal text-slate-600">{raising ? `raise by · order by ${day(line.order_by)}` : "order by"}</small></span>;
+        } },
+        { label: "Owner", render: (row) => { const line = row as unknown as MaterialPlanLine; return line.owner_name
+          ? <span>{line.owner_name}{line.owner_source && <small className="block text-xs text-slate-600">{ownerSourceText[line.owner_source]}</small>}</span>
+          : <span className="text-amber-700">No owner<small className="block text-xs text-slate-600">everyone who can request is told</small></span>; } },
         { label: "Delivery time", right: true, render: deliveryCell },
         { label: "Arrives", render: (row) => row.arrives ? day(row.arrives) : "—" }
-      ]} actions={can("requisitions.create") ? (row) => { const line = row as unknown as MaterialPlanLine; return line.short_qty > 0 ? <button type="button" className={rowButton()} onClick={() => setRequestLines([fromPlan(line)])}>Request this</button> : null; } : undefined} />
+      ]} actions={can("requisitions.create") || canSetOwner ? (row) => { const line = row as unknown as MaterialPlanLine; return <span className="flex flex-wrap justify-end gap-2">
+        {canSetOwner && <button type="button" className={rowButton()} onClick={() => { setOwnerFor(line); setOwnerChoice(line.owner_source === "line" ? line.owner_id ?? "" : ""); window.scrollTo({ top: 0, behavior: "smooth" }); }}>Owner</button>}
+        {can("requisitions.create") && line.short_qty > 0 && <button type="button" className={rowButton()} onClick={() => setRequestLines([fromPlan(line)])}>Request this</button>}
+      </span>; } : undefined} />
     </Panel>}
     {requirementTab === "Material needs" && <Panel title="Material needs" icon={Package} action={can("material_requirements.create") ? "Add a material need" : undefined} onAction={() => setAdding(true)} primaryAction>
       <div className="grid gap-3 p-4">
@@ -203,7 +237,7 @@ function RequirementDialog({ form, setForm, boq, activities, refs, busy, error, 
   </Dialog>;
 }
 
-type RequisitionLine = { material_id: string | null; qty: number; need_by: string | null };
+type RequisitionLine = { material_id: string | null; qty: number; need_by: string | null; material_requirement_id?: string | null };
 
 function RequisitionDialog({ projectId, refs, initial, canSend = false, onClose, onSaved }: { projectId: string; refs: Refs; initial: RequisitionLine[]; canSend?: boolean; onClose: () => void; onSaved: (sent: boolean) => void }) {
   const [lines, setLines] = useState<RequisitionLine[]>(initial.length ? initial : [{ material_id: null, qty: 0, need_by: null }]);
@@ -219,7 +253,7 @@ function RequisitionDialog({ projectId, refs, initial, canSend = false, onClose,
     event.preventDefault();
     if (lines.length === 0 || lines.some((line) => !line.material_id || line.qty <= 0)) { action.setError("Every line needs a material and a quantity above zero."); return; }
     const saved = await action.run(async () => {
-      const created = await api.createRequisition(projectId, { need_by: needBy || null, lines: lines.map((line) => ({ material_id: line.material_id, qty: line.qty, need_by: line.need_by || null })) });
+      const created = await api.createRequisition(projectId, { need_by: needBy || null, lines: lines.map((line) => ({ material_id: line.material_id, qty: line.qty, need_by: line.need_by || null, material_requirement_id: line.material_requirement_id ?? null })) });
       if (send) await api.commandRequisition(projectId, String(created.id), "submit");
       return created;
     });
@@ -255,7 +289,7 @@ function RequisitionsTab({ projectId, can, refs, onChanged, startNew = false }: 
       { label: "Materials", render: (row) => <span>{text(row.materials)} <small className="text-slate-600">({num(row.line_count)} lines)</small></span> },
       { label: "Needed by", render: (row) => day(row.need_by) },
       { label: "Asked by", render: (row) => text(row.requested_by_name) },
-      { label: "Status", render: (row) => <div><Pill>{text(row.status)}</Pill>{row.status === "Rejected" && row.rejected_reason ? <small className="mt-1 block text-xs text-rose-700">{text(row.rejected_reason)}</small> : null}</div> }
+      { label: "Status", render: (row) => <div><Pill tone={row.status === "Draft" && row.auto_drafted ? "amber" : undefined}>{text(row.status)}</Pill>{row.status === "Draft" && row.auto_drafted ? <small className="mt-1 block text-xs text-amber-800">Made for you from the order plan — check it and send it</small> : null}{row.status === "Rejected" && row.rejected_reason ? <small className="mt-1 block text-xs text-rose-700">{text(row.rejected_reason)}</small> : null}</div> }
     ]} expand={(row) => <LinesPreview load={() => api.listRequisitionLines(projectId, String(row.id))} columns={[
       { label: "Material", render: (line) => `${text(line.material_code)} — ${text(line.material_name)}` },
       { label: "Quantity", right: true, render: (line) => `${num(line.qty)} ${text(line.unit_code, "")}` },
@@ -275,6 +309,7 @@ function ConvertDialog({ projectId, refs, requisition, onClose, onSaved }: { pro
   const [supplier, setSupplierValue] = useState("");
   const [requiredDate, setRequiredDate] = useState(text(requisition.need_by, "").slice(0, 10));
   const [costCode, setCostCode] = useState("");
+  const [deliverTo, setDeliverTo] = useState(refs.options("stores")[0]?.value ?? "");
   const [rates, setRates] = useState<Record<string, string>>({});
   const supplierOptions = refs.options("suppliers", true);
   const loaded = useLoader(async () => {
@@ -307,7 +342,7 @@ function ConvertDialog({ projectId, refs, requisition, onClose, onSaved }: { pro
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!supplier) { action.setError("Choose a supplier."); return; }
-    const body = { company_supplier_id: supplier, required_date: requiredDate || null, cost_code_id: costCode || null, rates: Object.fromEntries(lines.data.map((line) => [String(line.id), Number(rates[String(line.id)] || 0)])) };
+    const body = { company_supplier_id: supplier, required_date: requiredDate || null, cost_code_id: costCode || null, deliver_to_store_id: deliverTo || null, rates: Object.fromEntries(lines.data.map((line) => [String(line.id), Number(rates[String(line.id)] || 0)])) };
     if (await action.run(() => api.commandRequisition(projectId, String(requisition.id), "convert-to-po", body))) onSaved();
   }
   return <Dialog inline title={`Purchase order from ${text(requisition.number, "request")}`} onClose={onClose} onSubmit={submit} submitLabel="Create purchase order" busy={action.busy} error={action.error ?? lines.error}>
@@ -317,6 +352,8 @@ function ConvertDialog({ projectId, refs, requisition, onClose, onSaved }: { pro
       <label className={labelClass}><span>Supplier<Req /></span><Select required value={supplier} onChange={(value) => chooseSupplier(value)} options={supplierOptions.map((option) => ({ ...option, label: loaded.data.known.some((link) => link.supplier_id === option.value && link.preferred && lines.data.some((line) => line.material_id === link.material_id)) ? `${option.label} · usual` : option.label }))} placeholder="Choose supplier…" /></label>
       <label className={labelClass}>Deliver by<input type="date" value={requiredDate} onChange={(event) => setRequiredDate(event.target.value)} className={inputClass} /></label>
       <label className={labelClass}>Cost code<Select value={costCode} onChange={setCostCode} options={refs.options("cost-codes")} placeholder="Not set" /></label>
+      <label className={`${labelClass} sm:col-span-3`}>Deliver to<Select value={deliverTo} onChange={setDeliverTo} options={refs.options("stores")} placeholder="Site — not into a store (e.g. ready-mix, sand)" />
+        <span className="font-normal text-slate-600">The address, contact and receiving hours of this store, or of the site, are printed on the purchase order.</span></label>
       {earliest && <p className={`text-sm sm:col-span-3 ${requiredDate && earliest > requiredDate ? "font-semibold text-red-700" : "text-slate-600"}`}>
         This supplier takes up to {slowest} days, so ordered today it arrives around {day(earliest)}.{requiredDate && earliest > requiredDate ? " That is after the deliver-by date — choose a faster supplier or agree a quicker delivery." : ""}
       </p>}
@@ -335,9 +372,19 @@ function ConvertDialog({ projectId, refs, requisition, onClose, onSaved }: { pro
   </Dialog>;
 }
 
-function PurchaseOrdersTab({ projectId, can, onChanged, onReceive }: TabProps & { onReceive: (po: Row) => void }) {
+function PurchaseOrdersTab({ projectId, can, refs, onChanged, onReceive }: TabProps & { onReceive: (po: Row) => void }) {
   const list = useLoader(() => api.listProcurementPurchaseOrders(projectId), [projectId], [] as Row[]);
   const action = useAction();
+  const [routing, setRouting] = useState<Row | null>(null);
+  const [routeTo, setRouteTo] = useState("");
+  async function saveRoute(event: FormEvent) {
+    event.preventDefault();
+    if (!routing) return;
+    if (await action.run(() => api.setPurchaseOrderDeliverTo(projectId, String(routing.id), routeTo || null), "Delivery place saved. Download the PDF again to send the supplier the new address.")) { setRouting(null); void list.reload(); }
+  }
+  if (routing) return <Dialog inline title={`Where should ${text(routing.po_number)} be delivered?`} onClose={() => { setRouting(null); action.clear(); }} onSubmit={saveRoute} busy={action.busy} error={action.error}>
+    <label className={`${labelClass} max-w-xl`}>Deliver to<Select value={routeTo} onChange={setRouteTo} options={refs.options("stores")} placeholder="Site — not into a store (e.g. ready-mix, sand)" /></label>
+  </Dialog>;
   async function approve(row: Row) {
     if (!window.confirm(`Approve ${text(row.po_number)} for ${money(row.lines_total)}? The amount is then counted against the budget.`)) return;
     if (await action.run(() => api.approvePurchaseOrder(projectId, String(row.id)), "Purchase order approved. The amount is now counted against the budget.")) { void list.reload(); onChanged(); }
@@ -351,6 +398,7 @@ function PurchaseOrdersTab({ projectId, can, onChanged, onReceive }: TabProps & 
       { label: "Supplier", render: (row) => text(row.supplier_name) },
       { label: "For", render: (row) => text(row.material) },
       { label: "Deliver by", render: (row) => day(row.required_date) },
+      { label: "Deliver to", render: (row) => row.deliver_to_code ? text(row.deliver_to_name ?? row.deliver_to_code) : <span className="text-slate-500">Site</span> },
       { label: "Value", right: true, render: (row) => money(Number(row.lines_total) || Number(row.order_value)) },
       { label: "Status", render: (row) => <Pill>{text(row.status)}</Pill> }
     ]} expand={(row) => <LinesPreview load={() => api.listPurchaseOrderLines(projectId, String(row.id))} columns={[
@@ -361,22 +409,24 @@ function PurchaseOrdersTab({ projectId, can, onChanged, onReceive }: TabProps & 
     ]} />} actions={(row) => <>
       {row.status === "Requested" && can("purchase_orders.approve") && <button type="button" disabled={action.busy} className={rowButton("green")} onClick={() => void approve(row)}>Approve</button>}
       {(row.status === "Ordered" || row.status === "In transit") && can("goods_receipts.create") && <button type="button" className={rowButton()} onClick={() => onReceive(row)}>Record delivery</button>}
+      {row.status !== "Delivered" && row.status !== "Cancelled" && can("purchase_orders.edit") && <button type="button" className={rowButton("slate")} onClick={() => { setRouteTo(text(row.deliver_to_store_id, "")); setRouting(row); }}>Deliver to…</button>}
       <a href={`/api/resources/projects/${projectId}/purchase-orders/${String(row.id)}/pdf`} target="_blank" rel="noreferrer" className={rowButton("slate")}><FileText size={16} />PDF</a>
     </>} />
   </Panel>;
 }
 
-type ReceiptLine = { purchase_order_line_id: string | null; material_id: string | null; qty_received: number; qty_rejected: number; unit_cost: number };
+type ReceiptLine = { purchase_order_line_id: string | null; material_id: string | null; qty_received: number; qty_rejected: number; unit_cost: number; price_note: string };
 
 function ReceiptDialog({ projectId, refs, po, onClose, onSaved }: { projectId: string; refs: Refs; po?: Row; onClose: () => void; onSaved: () => void }) {
   const [lines, setLines] = useState<ReceiptLine[]>([]);
   const [loaded, setLoaded] = useState(!po);
-  const [form, setForm] = useState({ store_id: refs.options("stores")[0]?.value ?? "", receipt_date: today(), delivery_note: "" });
+  const [form, setForm] = useState({ store_id: text(po?.deliver_to_store_id, "") || (refs.options("stores")[0]?.value ?? ""), receipt_date: today(), delivery_note: "" });
   const action = useAction();
   useLoader(async () => {
     if (!po) return [];
     const poLines = await api.listPurchaseOrderLines(projectId, String(po.id));
-    setLines(poLines.map((line) => ({ purchase_order_line_id: String(line.id), material_id: line.material_id ? String(line.material_id) : null, qty_received: Number(line.qty), qty_rejected: 0, unit_cost: Number(line.rate) })));
+    setLines(poLines.map((line) => ({ purchase_order_line_id: String(line.id), material_id: line.material_id ? String(line.material_id) : null, qty_received: Math.max(Number(line.qty) - Number(line.received_qty ?? 0), 0), qty_rejected: 0, unit_cost: Number(line.rate), price_note: "" }))
+      .filter((line) => line.qty_received > 0));
     setLoaded(true);
     return poLines;
   }, [projectId, po?.id], [] as Row[]);
@@ -384,24 +434,26 @@ function ReceiptDialog({ projectId, refs, po, onClose, onSaved }: { projectId: s
     { key: "material_id", label: "Material", type: "select", options: refs.options("materials"), width: "36%" },
     { key: "qty_received", label: "Arrived", type: "number" },
     { key: "qty_rejected", label: "Refused — damaged or wrong", type: "number" },
-    { key: "unit_cost", label: "Price per unit", type: "number" }
+    { key: "unit_cost", label: "Price per unit", type: "number" },
+    ...(po ? [{ key: "price_note" as const, label: "Why the price differs", placeholder: "Only if not the order price" }] : [])
   ];
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!form.store_id) { action.setError("Choose the store the goods go into. Add a store under Stock if there is none."); return; }
+    if (po && lines.length === 0) { action.setError("Everything on this order has already arrived. Record anything extra as a delivery without an order."); return; }
     if (lines.length === 0 || lines.some((line) => !line.material_id)) { action.setError("Every line needs a material."); return; }
     if (lines.some((line) => line.qty_rejected > line.qty_received)) { action.setError("Refused quantity cannot be more than what arrived."); return; }
     if (await action.run(() => api.createGoodsReceipt(projectId, { purchase_order_id: po ? po.id : null, store_id: form.store_id, receipt_date: form.receipt_date, delivery_note: form.delivery_note || null, lines }))) onSaved();
   }
   return <Dialog inline title={po ? `Record delivery for ${text(po.po_number)}` : "Record a delivery"} onClose={onClose} onSubmit={submit} submitLabel="Save delivery" busy={action.busy} error={action.error}>
-    <p className="max-w-3xl text-sm text-slate-600">Check what arrived against the delivery note. Change the quantities if something is short, and enter anything damaged or wrong as refused.</p>
+    <p className="max-w-3xl text-sm text-slate-600">Check what arrived against the delivery note. The quantities show what is still to come on the order — change them if something is short, and enter anything damaged or wrong as refused.{po ? " Prices come from the order; changing one needs someone who can approve deliveries, and a reason." : ""}</p>
     <FormTabs wide tabs={[
     { label: "The delivery", required: true, content: <div className="grid max-w-4xl gap-4 sm:grid-cols-3">
       <label className={labelClass}><span>Into which store?<Req /></span><Select required value={form.store_id} onChange={(value) => setForm((current) => ({ ...current, store_id: value }))} options={refs.options("stores")} placeholder="Choose store…" /></label>
       <label className={labelClass}><span>Date it arrived<Req /></span><input type="date" required max={today()} value={form.receipt_date} onChange={(event) => setForm((current) => ({ ...current, receipt_date: event.target.value }))} className={inputClass} /></label>
       <label className={labelClass}>Delivery note number<input value={form.delivery_note} onChange={(event) => setForm((current) => ({ ...current, delivery_note: event.target.value }))} className={inputClass} /></label>
     </div> },
-    { label: "What arrived", required: true, count: lines.length, content: loaded ? <LineGrid title="What arrived" rows={lines} columns={columns} onChange={setLines} blank={() => ({ purchase_order_line_id: null, material_id: null, qty_received: 0, qty_rejected: 0, unit_cost: 0 })} /> : <p className="text-sm text-slate-600">Loading the order lines…</p> }
+    { label: "What arrived", required: true, count: lines.length, content: loaded ? <LineGrid title="What arrived" rows={lines} columns={columns} onChange={setLines} blank={() => ({ purchase_order_line_id: null, material_id: null, qty_received: 0, qty_rejected: 0, unit_cost: 0, price_note: "" })} /> : <p className="text-sm text-slate-600">Loading the order lines…</p> }
     ]} />
   </Dialog>;
 }
@@ -419,7 +471,7 @@ function GoodsReceiptsTab({ projectId, can, refs, onChanged }: TabProps) {
       <Notice error={action.error ?? list.error} notice={action.notice} onClose={action.clear} />
     </div>
     <RowsTable rows={list.data} empty="No deliveries yet. Use Record delivery on a purchase order." columns={[
-      { label: "Date", render: (row) => day(row.receipt_date) },
+      { label: "Delivery", render: (row) => <span><strong className="text-slate-800">{text(row.number, "—")}</strong><small className="block text-xs text-slate-600">{day(row.receipt_date)}</small></span> },
       { label: "Purchase order", render: (row) => text(row.po_number) },
       { label: "Supplier", render: (row) => text(row.supplier_name) },
       { label: "Store", render: (row) => text(row.store_code) },
@@ -435,30 +487,55 @@ function StockTab({ projectId, can, refs, onChanged }: TabProps) {
   const mismatches = useLoader(() => api.getLegacyStockMismatches(projectId).catch(() => [] as Row[]), [projectId], [] as Row[]);
   const action = useAction();
   const [addingStore, setAddingStore] = useState(false);
+  const [editingStore, setEditingStore] = useState<Row | null>(null);
   const [moving, setMoving] = useState<Row | null>(null);
   const levels = useLoader(() => api.listReorderLevels(projectId), [projectId], [] as ReorderLine[]);
   const [minimum, setMinimum] = useState<Partial<ReorderLine> | null>(null);
-  const total = list.data.reduce((sum, row) => sum + Number(row.qty) * Number(row.weighted_average_cost), 0);
   const stores = refs.options("stores");
+  const stockTabs = ["Stock on hand", "Minimum stock levels", "Stores"];
+  const [stockTab, setStockTab] = useState(stockTabs[0]);
+  const [storeId, setStoreId] = useState("");
+  const store = stores.find((option) => option.value === storeId);
+  const inStore = (id: string) => list.data.filter((row) => String(row.store_id) === id);
+  const worth = (rows: Row[]) => rows.reduce((sum, row) => sum + Number(row.qty) * Number(row.weighted_average_cost), 0);
+  const shown = store ? inStore(store.value) : list.data;
+  const total = worth(shown);
+  const belowCount = levels.data.filter((line) => line.below).length;
+  const storeButton = (value: string, label: string, count: number) => <button key={value || "all"} type="button" aria-pressed={storeId === value} onClick={() => setStoreId(value)} className={`inline-flex min-h-9 items-center gap-2 rounded-full border px-3 text-sm font-semibold ${storeId === value ? "border-[#173b63] bg-[#173b63] text-white" : "border-slate-300 bg-white text-slate-700 hover:border-[#173b63]"}`}>{label}<span className={`rounded-full px-2 text-xs ${storeId === value ? "bg-white/20" : "bg-slate-100 text-slate-600"}`}>{count}</span></button>;
   if (minimum) return <MinimumDialog projectId={projectId} refs={refs} line={minimum} taken={levels.data.map((line) => line.material_id)} onClose={() => setMinimum(null)} onSaved={() => { setMinimum(null); action.setNotice("Minimum saved. The order plan checks it every day."); void levels.reload(); onChanged(); }} />;
-  if (addingStore) return <StoreDialog projectId={projectId} onClose={() => setAddingStore(false)} onSaved={() => { setAddingStore(false); refs.reload(); action.setNotice("Store added."); }} />;
+  if (addingStore || editingStore) return <StoreDialog projectId={projectId} refs={refs} store={editingStore ?? undefined} onClose={() => { setAddingStore(false); setEditingStore(null); }} onSaved={() => { action.setNotice(editingStore ? "Store saved." : "Store added."); setAddingStore(false); setEditingStore(null); refs.reload(); }} />;
   if (moving) return <MovementDialog projectId={projectId} refs={refs} row={moving} onClose={() => setMoving(null)} onSaved={(message) => { setMoving(null); action.setNotice(message); void list.reload(); onChanged(); }} />;
   return <div className="grid gap-4">
     <Notice error={action.error ?? list.error} notice={action.notice} onClose={action.clear} />
-    <Panel title={`Stock on hand · worth ${money(total)}`} icon={Package} action={can("stock.edit") ? "Issue or move stock" : undefined} onAction={() => setMoving({})} primaryAction>
-      <RowsTable rows={list.data.map((row): Row => ({ ...row, id: `${String(row.store_id)}-${String(row.material_id)}` }))} empty="No stock yet. Stock appears here when a delivery is added to stock." columns={[
+    <section className="flex flex-wrap items-center rounded-xl border border-slate-200 bg-white">
+      <div className="min-w-0 flex-1"><TabBar tabs={stockTabs} active={stockTab} onChange={setStockTab} counts={{ "Minimum stock levels": belowCount }} /></div>
+      {can("stores.create") && <button type="button" className={`${primaryButtonClass} m-2`} onClick={() => setAddingStore(true)}><Plus size={16} />Add store</button>}
+    </section>
+    {stockTab === "Stock on hand" && stores.length === 0 && <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">There are no stores yet. Add one so deliveries have somewhere to go.<button type="button" className={secondaryButtonClass} onClick={() => setStockTab("Stores")}>Go to Stores</button></div>}
+    {stockTab === "Stock on hand" && <Panel title={`${store ? store.label : "All stores"} · worth ${money(total)}`} icon={Package} action={can("stock.edit") ? "Issue or move stock" : undefined} onAction={() => setMoving(store ? { store_id: store.value } : {})} primaryAction>
+      {stores.length > 1 && <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 p-4"><span className="text-xs font-semibold text-slate-500">Show</span>{storeButton("", "All stores", list.data.length)}{stores.map((option) => storeButton(option.value, option.label, inStore(option.value).length))}</div>}
+      <RowsTable rows={shown.map((row): Row => ({ ...row, id: `${String(row.store_id)}-${String(row.material_id)}` }))} empty={store ? "Nothing in this store yet." : "No stock yet. Stock appears here when a delivery is added to stock."} columns={[
         { label: "Material", render: (row) => `${text(row.material_code)} — ${text(row.material_name)}` },
-        { label: "Store", render: (row) => text(row.store_code) },
+        ...(store ? [] : [{ label: "Store", render: (row: Row) => text(row.store_code) }]),
         { label: "On hand", right: true, render: (row) => Number(row.qty) <= 0 ? <Pill tone="red">{num(row.qty)}</Pill> : num(row.qty) },
         { label: "Average price", right: true, render: (row) => money(row.weighted_average_cost) },
         { label: "Worth", right: true, render: (row) => money(Number(row.qty) * Number(row.weighted_average_cost)) }
       ]} actions={can("stock.edit") ? (row) => <button type="button" className={rowButton()} onClick={() => setMoving(row)}>Issue or move</button> : undefined} />
       {mismatches.data.length > 0 && <div className="border-t border-slate-100 p-4"><p className="mb-2 text-sm font-semibold text-amber-800">Old stock records that could not be matched to a material ({mismatches.data.length})</p><ul className="list-disc pl-5 text-sm text-slate-700">{mismatches.data.slice(0, 10).map((row, index) => <li key={String(row.id ?? index)}>{text(row.material_text)}: {text(row.reason)}</li>)}</ul></div>}
-    </Panel>
-    <MinimumLevels projectId={projectId} can={can} list={levels} onEdit={setMinimum} onChanged={onChanged} />
-    <Panel title="Stores" icon={Package} action={can("stores.create") ? "Add store" : undefined} onAction={() => setAddingStore(true)}>
-      {stores.length === 0 ? <Empty>No stores yet. Add one so deliveries have somewhere to go.</Empty> : <div className="flex flex-wrap gap-2 p-4">{stores.map((store) => <Pill key={store.value} tone="blue">{store.label}</Pill>)}</div>}
-    </Panel>
+    </Panel>}
+    {stockTab === "Minimum stock levels" && <MinimumLevels projectId={projectId} can={can} list={levels} onEdit={setMinimum} onChanged={onChanged} />}
+    {stockTab === "Stores" && <Panel title={`Stores · ${stores.length}`} icon={Package} action={can("stores.create") ? "Add store" : undefined} onAction={() => setAddingStore(true)} primaryAction>
+      <RowsTable rows={stores.map((option): Row => ({ ...refs.find("stores", option.value), id: option.value, label: option.label }))} empty="No stores yet. Add one so deliveries have somewhere to go." columns={[
+        { label: "Store", render: (row) => <span><strong>{text(row.label)}</strong>{row.location_name ? <small className="block text-xs text-slate-600">{text(row.location_name)}</small> : null}</span> },
+        { label: "Kept by", render: (row) => row.keeper_name ? <span>{text(row.keeper_name)}{row.contact_phone ? <small className="block text-xs text-slate-600">{text(row.contact_phone)}</small> : null}</span> : <span className="text-slate-500">Not set</span> },
+        { label: "Deliveries to", render: (row) => row.delivery_address ? <span className="text-sm">{text(row.delivery_address)}</span> : <span className="text-sm text-slate-500">Site address</span> },
+        { label: "Materials held", right: true, render: (row) => num(inStore(String(row.id)).filter((line) => Number(line.qty) > 0).length) },
+        { label: "Worth", right: true, render: (row) => money(worth(inStore(String(row.id)))) }
+      ]} actions={(row) => <>
+        <button type="button" className={rowButton()} onClick={() => { setStoreId(String(row.id)); setStockTab("Stock on hand"); }}>View stock</button>
+        {can("stores.create") && <button type="button" className={rowButton("slate")} onClick={() => setEditingStore(row)}>Change</button>}
+      </>} />
+    </Panel>}
   </div>;
 }
 
@@ -502,14 +579,32 @@ function MinimumDialog({ projectId, refs, line, taken, onClose, onSaved }: { pro
   </Dialog>;
 }
 
-function StoreDialog({ projectId, onClose, onSaved }: { projectId: string; onClose: () => void; onSaved: () => void }) {
-  const [form, setForm] = useState({ code: "", name: "" });
+function StoreDialog({ projectId, refs, store, onClose, onSaved }: { projectId: string; refs: Refs; store?: Row; onClose: () => void; onSaved: () => void }) {
+  const [form, setForm] = useState({ name: text(store?.name, ""), keeper_user_id: text(store?.keeper_user_id, ""), location_id: text(store?.location_id, ""), contact_phone: text(store?.contact_phone, ""), delivery_address: text(store?.delivery_address, "") });
+  const [ownAddress, setOwnAddress] = useState(Boolean(store?.delivery_address));
   const action = useAction();
-  return <Dialog inline title="Add a store" onClose={onClose} onSubmit={async (event) => { event.preventDefault(); if (await action.run(() => api.createStore(projectId, form))) onSaved(); }} busy={action.busy} error={action.error}>
+  const set = (key: keyof typeof form) => (value: string) => setForm((current) => ({ ...current, [key]: value }));
+  const members = refs.options("members");
+  const keeperOptions = form.keeper_user_id && !members.some((option) => option.value === form.keeper_user_id) ? [{ value: form.keeper_user_id, label: text(store?.keeper_name) }, ...members] : members;
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const input = { name: form.name, keeper_user_id: form.keeper_user_id || null, location_id: form.location_id || null, contact_phone: form.contact_phone || null, delivery_address: ownAddress ? form.delivery_address || null : null };
+    if (await action.run(() => store ? api.updateStore(projectId, String(store.id), input) : api.createStore(projectId, input))) onSaved();
+  }
+  return <Dialog inline title={store ? `Change ${text(store.name)}` : "Add a store"} onClose={onClose} onSubmit={submit} busy={action.busy} error={action.error}>
     <div className="grid max-w-3xl gap-4 sm:grid-cols-2">
-      <label className={labelClass}><span>Short code<Req /></span><input required value={form.code} onChange={(event) => setForm((current) => ({ ...current, code: event.target.value }))} placeholder="e.g. MAIN" className={inputClass} /></label>
-      <label className={labelClass}><span>Name<Req /></span><input required value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} placeholder="e.g. Main site store" className={inputClass} /></label>
+      <label className={`${labelClass} sm:col-span-2`}><span>Name<Req /></span><input required value={form.name} onChange={(event) => set("name")(event.target.value)} placeholder="e.g. Main site store" className={inputClass} /></label>
+      <label className={labelClass}>Kept by<Select value={form.keeper_user_id} onChange={set("keeper_user_id")} options={keeperOptions} placeholder="Not set" />
+        <span className="font-normal text-slate-600">The storekeeper. Printed on purchase orders as the person to call.</span></label>
+      <label className={labelClass}>Contact phone<input type="tel" value={form.contact_phone} onChange={(event) => set("contact_phone")(event.target.value)} placeholder="Uses the site phone if empty" className={inputClass} /></label>
+      <label className={`${labelClass} sm:col-span-2`}>Where on site<Select value={form.location_id} onChange={set("location_id")} options={refs.options("locations")} placeholder="Not set" /></label>
     </div>
+    <fieldset className="grid max-w-3xl gap-2">
+      <legend className="mb-2 text-sm font-semibold text-slate-700">Where do suppliers deliver?</legend>
+      <label className="flex min-h-11 items-center gap-3 text-sm text-slate-800"><input type="radio" name="address" className="size-5" checked={!ownAddress} onChange={() => setOwnAddress(false)} />Same as the site address (Settings → Project details)</label>
+      <label className="flex min-h-11 items-center gap-3 text-sm text-slate-800"><input type="radio" name="address" className="size-5" checked={ownAddress} onChange={() => setOwnAddress(true)} />This store has its own gate or address</label>
+      {ownAddress && <textarea required rows={2} value={form.delivery_address} onChange={(event) => set("delivery_address")(event.target.value)} placeholder="e.g. Camp B, 12 km post, Kandy Rd — turn left after the bridge" className={inputClass} />}
+    </fieldset>
   </Dialog>;
 }
 

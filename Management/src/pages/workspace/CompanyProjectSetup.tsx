@@ -10,42 +10,42 @@ import { useRefs, type RefKey, type Refs } from "./modules/refs";
 import type { Can, ModulePageProps } from "./modules/types";
 
 type FieldType = "text" | "select" | "ref" | "boolean" | "email" | "number";
-interface Field { key: string; label: string; type?: FieldType; required?: boolean; options?: string[]; ref?: RefKey; column?: boolean; initial?: string; min?: number; max?: number; example?: string }
+interface Field { key: string; label: string; type?: FieldType; auto?: boolean; required?: boolean; options?: string[]; ref?: RefKey; column?: boolean; initial?: string; min?: number; max?: number; example?: string }
 interface Resource { key: CompanyResourceKey; label: string; one: string; group: string; fields: Field[] }
 
 const resources: Resource[] = [
   { key: "trades", label: "Positions & trades", one: "position or trade", group: "People", fields: [
-    { key: "code", label: "Code", required: true, column: true, example: "MAS" }, { key: "name", label: "Name", required: true, column: true, example: "Mason" }] },
+    { key: "code", label: "Code", auto: true, column: true }, { key: "name", label: "Name", required: true, column: true, example: "Mason" }] },
   { key: "workers", label: "People", one: "person", group: "People", fields: [
-    { key: "employee_no", label: "Employee no.", required: true, column: true, example: "E-104" }, { key: "name", label: "Name", required: true, column: true, example: "Nimal Perera" },
+    { key: "employee_no", label: "Employee no.", auto: true, column: true }, { key: "name", label: "Name", required: true, column: true, example: "Nimal Perera" },
     { key: "trade_id", label: "Position / trade", type: "ref", ref: "trades", column: true, example: "Site engineer" },
     { key: "employment_type", label: "Employment", type: "select", required: true, options: ["Employee", "Contractor", "Casual"], column: true, example: "Employee" }] },
   { key: "crews", label: "Crews", one: "crew", group: "People", fields: [
-    { key: "code", label: "Code", required: true, column: true, example: "C3" }, { key: "name", label: "Name", required: true, column: true, example: "Concrete gang" },
+    { key: "code", label: "Code", auto: true, column: true }, { key: "name", label: "Name", required: true, column: true, example: "Concrete gang" },
     { key: "trade_id", label: "Main trade", type: "ref", ref: "trades", column: true, example: "Mason" }] },
   { key: "equipment", label: "Machines", one: "machine", group: "Machines & materials", fields: [
-    { key: "asset_tag", label: "Asset tag", required: true, column: true, example: "EX-02" }, { key: "name", label: "Name", required: true, column: true, example: "Excavator" },
+    { key: "asset_tag", label: "Asset tag", auto: true, column: true }, { key: "name", label: "Name", required: true, column: true, example: "Excavator" },
     { key: "class", label: "Kind of machine", required: true, column: true, example: "Excavator 20t" },
     { key: "ownership", label: "Ownership", type: "select", required: true, options: ["Own", "Rented", "Leased"], column: true, example: "Own" },
     { key: "supplier_id", label: "Hired from", type: "ref", ref: "suppliers" }] },
   { key: "materials", label: "Materials", one: "material", group: "Machines & materials", fields: [
-    { key: "code", label: "Code", required: true, column: true, example: "CEM-50" }, { key: "name", label: "Name", required: true, column: true, example: "Cement 50 kg bag" },
+    { key: "code", label: "Code", auto: true, column: true }, { key: "name", label: "Name", required: true, column: true, example: "Cement 50 kg bag" },
     { key: "category", label: "Category", required: true, column: true, example: "Cement" }, { key: "unit_id", label: "Unit", type: "ref", ref: "units", column: true, example: "bag" },
     { key: "lead_time_days", label: "Delivery time in days", type: "number", required: true, initial: "7", min: 0, max: 365, column: true, example: "7" },
     { key: "stocked", label: "Kept in store", type: "boolean", column: true, example: "Yes" }] },
   { key: "units", label: "Units", one: "unit", group: "Machines & materials", fields: [
-    { key: "code", label: "Code", required: true, column: true, example: "m3" }, { key: "name", label: "Name", required: true, column: true, example: "Cubic metre" }] },
+    { key: "code", label: "Symbol", required: true, column: true, example: "m3" }, { key: "name", label: "Name", required: true, column: true, example: "Cubic metre" }] },
   { key: "suppliers", label: "Suppliers", one: "supplier", group: "Companies", fields: [
-    { key: "code", label: "Code", required: true, column: true, example: "SUP-01" }, { key: "name", label: "Name", required: true, column: true, example: "City Hardware" },
+    { key: "code", label: "Code", auto: true, column: true }, { key: "name", label: "Name", required: true, column: true, example: "City Hardware" },
     { key: "category", label: "Category", type: "select", required: true, options: ["Materials", "Plant hire", "Subcontract", "Services"], column: true, example: "Materials" },
     { key: "contact_name", label: "Contact", column: true }, { key: "phone", label: "Phone", column: true }, { key: "email", label: "Email", type: "email" }] },
   { key: "subcontractors", label: "Subcontractors", one: "subcontractor", group: "Companies", fields: [
-    { key: "code", label: "Code", required: true, column: true, example: "SC-EL" }, { key: "name", label: "Name", required: true, column: true, example: "Bright Electrical" },
+    { key: "code", label: "Code", auto: true, column: true }, { key: "name", label: "Name", required: true, column: true, example: "Bright Electrical" },
     { key: "trade_id", label: "Trade", type: "ref", ref: "trades", column: true }] },
   { key: "cost-codes", label: "Cost codes", one: "cost code", group: "Money", fields: [
-    { key: "code", label: "Code", required: true, column: true, example: "03-200" }, { key: "name", label: "Name", required: true, column: true, example: "Concrete slabs" },
+    { key: "code", label: "Code", auto: true, column: true }, { key: "name", label: "Name", required: true, column: true, example: "Concrete slabs" },
     { key: "default_category", label: "Usual type of cost", type: "select", options: ["Labour", "Materials", "Equipment", "Subcontract", "Overheads"], column: true, example: "Materials" },
-    { key: "parent_id", label: "Parent code", type: "ref", ref: "cost-codes" }] }
+    { key: "parent_id", label: "Under", type: "ref", ref: "cost-codes" }] }
 ];
 const refKeys = (ref: RefKey) => ref === "workers" ? ["employee_no", "name"] : ref === "equipment" ? ["asset_tag", "name"] : ["code", "name"];
 
@@ -248,7 +248,8 @@ function MaterialSuppliersDialog({ material, links, refs, onClose, onSaved }: { 
 }
 
 function ResourceDialog({ resource, config, refs, row, canDelete, onClose, onSaved }: { resource: CompanyResourceKey; config: Resource; refs: Refs; row: Record<string, unknown>; canDelete: boolean; onClose: () => void; onSaved: (message: string) => void }) {
-  const fields = config.fields;
+  const fields = config.fields.filter((field) => !field.auto);
+  const autoField = config.fields.find((field) => field.auto);
   const [values, setValues] = useState<Record<string, string | boolean>>(() => Object.fromEntries(fields.map((field) => [field.key, field.type === "boolean" ? Boolean(row[field.key] ?? true) : row[field.key] === null || row[field.key] === undefined ? (field.initial ?? (field.type === "select" && field.required ? field.options?.[0] ?? "" : "")) : String(row[field.key])])));
   const action = useAction();
   const id = row.id ? String(row.id) : "";
@@ -274,6 +275,7 @@ function ResourceDialog({ resource, config, refs, row, canDelete, onClose, onSav
   }
   const set = (key: string, value: string | boolean) => setValues((current) => ({ ...current, [key]: value }));
   return <Dialog inline title={id ? `Change ${name}` : `Add a ${config.one}`} onClose={onClose} onSubmit={submit} busy={action.busy} error={action.error}>
+    {autoField && <p className="text-sm text-slate-600">{id ? <>{autoField.label}: <strong className="text-slate-900">{text(row[autoField.key])}</strong></> : `The ${autoField.label.toLowerCase()} is given automatically when you save.`}</p>}
     <div className="grid gap-4 sm:grid-cols-2">{fields.map((field) => {
       const value = values[field.key];
       if (field.type === "boolean") return <label key={field.key} className="flex min-h-11 items-center gap-3 text-sm font-semibold text-slate-700 sm:col-span-2"><input type="checkbox" className="size-5" checked={Boolean(value)} onChange={(event) => set(field.key, event.target.checked)} />{field.label}</label>;
@@ -290,9 +292,10 @@ function ResourceDialog({ resource, config, refs, row, canDelete, onClose, onSav
 }
 
 function ResourceImport({ config, refs, onClose, onDone }: { config: Resource; refs: Refs; onClose: () => void; onDone: (added: number) => void }) {
+  const fields = config.fields.filter((field) => !field.auto);
   function convert(row: ImportRow): { input: Record<string, unknown>; error: string | null } {
     const input: Record<string, unknown> = {};
-    for (const field of config.fields) {
+    for (const field of fields) {
       const raw = (row[field.key] ?? "").trim();
       if (field.type === "boolean") { input[field.key] = raw ? yes(raw) : true; continue; }
       if (!raw) { input[field.key] = field.initial !== undefined ? (field.type === "number" ? Number(field.initial) : field.initial) : null; continue; }
@@ -314,7 +317,7 @@ function ResourceImport({ config, refs, onClose, onDone }: { config: Resource; r
   }
   return <ImportPage title={`Add ${config.label.toLowerCase()} from Excel`} fileName={`${config.key}.csv`} onClose={onClose} onDone={onDone}
     intro={`Bring in many ${config.label.toLowerCase()} at once. Each row is one ${config.one}.`}
-    fields={config.fields.map((field) => ({
+    fields={fields.map((field) => ({
       key: field.key, label: field.label, required: field.required && field.initial === undefined, example: field.example,
       help: field.type === "select" ? `one of: ${field.options?.join(", ")}` : field.type === "ref" ? `code or name, must already be in ${resources.find((item) => item.key === field.ref)?.label ?? "the list"}` : field.type === "boolean" ? "Yes or No" : undefined
     }))}

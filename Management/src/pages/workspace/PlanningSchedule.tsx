@@ -63,7 +63,6 @@ function ActivityImport({ projectId, existing, wbs, locations, onClose, onDone }
     const missing = before.filter((item) => !item.id).map((item) => item.item);
     if (missing.length) throw new Error(`"${missing.join(", ")}" not found — put the earlier activity higher up in the sheet`);
     const created = await api.createActivity(projectId, {
-      ...(row.activity_code?.trim() ? { activity_code: row.activity_code.trim() } : {}),
       title: row.title.trim(), description: (row.description ?? "").trim(),
       wbs_node_id: String(findBy(packages, row.wbs, "code", "name")!.id),
       location_id: row.location ? String(findBy(places, row.location, "code", "name")!.id) : null,
@@ -80,7 +79,6 @@ function ActivityImport({ projectId, existing, wbs, locations, onClose, onDone }
   return <ImportPage title="Add activities from Excel" fileName="activities.csv" onClose={onClose} onDone={onDone} check={check} save={save}
     intro="One row per activity. If an activity can only start after another one, put that one higher up and name it in the &quot;After&quot; column — the link is made for you."
     fields={[
-      { key: "activity_code", label: "ID", example: "A-100", help: "leave empty and one is given" },
       { key: "title", label: "Activity", required: true, example: "Pour ground floor slab" },
       { key: "wbs", label: "Work package", required: true, example: "1.3", help: "code or name from Work breakdown" },
       { key: "start_date", label: "Start", required: true, example: "01/03/2027" },
@@ -379,7 +377,6 @@ export function ActivityDialog({ projectId, editing, canEdit, canDelete = false,
     if (starting && forceStart && overrideReason.trim().length < 5) { action.setError("Write why it is safe to start anyway (Progress tab) before saving."); return; }
     const input: ActivityInput = {
       ...((blocked?.canOverride || (starting && forceStart)) && overrideReason.trim() ? { override_reason: overrideReason.trim() } : {}),
-      ...(form.activity_code.trim() && form.activity_code.trim() !== record?.activity_code ? { activity_code: form.activity_code.trim() } : {}),
       title: form.title.trim(), description: form.description.trim(), wbs_node_id: form.wbs_node_id || null, location_id: form.location_id || null,
       start_date: form.start_date, duration_days: Number(form.duration_days) || 0, actual_start: form.actual_start || null, actual_finish: form.actual_finish || null,
       ...(fromWorkOrders ? {} : { percent_complete: Number(form.percent_complete) || 0 }),
@@ -536,7 +533,6 @@ export function ActivityDialog({ projectId, editing, canEdit, canDelete = false,
     </> },
     { label: "People & resources", content: <>
         <div className="grid gap-4 sm:grid-cols-2">
-          <label className={labelClass}>Activity ID<input value={form.activity_code} onChange={(event) => set("activity_code")(event.target.value)} pattern="[A-Za-z0-9._\-]{1,40}" placeholder="Automatic, e.g. A-0001" className={inputClass} /></label>
           <label className={labelClass}>Person responsible<Select value={form.responsible_user_id} onChange={set("responsible_user_id")} options={refs.options("members")} placeholder={record?.responsible_name && !record.responsible_user_id ? `${record.responsible_name} (not a member)` : "Not set"} /></label>
           <label className={`${labelClass} sm:col-span-2`}>Notes<textarea rows={2} value={form.description} onChange={(event) => set("description")(event.target.value)} className={inputClass} /></label>
         </div>

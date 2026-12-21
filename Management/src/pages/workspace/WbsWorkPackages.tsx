@@ -299,7 +299,6 @@ function TreeImport({ mode, projectId, existing, onClose, onDone }: { mode: Mode
   function check(row: ImportRow) {
     if (!typeOf(row.type, Boolean(row.under))) return `Type "${row.type}" not known — use ${types.map((item) => item.label).join(", ")}`;
     if (mode === "WBS" && (toDate(row.planned_start) === undefined || toDate(row.planned_finish) === undefined)) return "A date could not be read — use day/month/year";
-    if (mode === "Locations" && !/^[A-Za-z0-9_-]+$/.test((row.code ?? "").trim())) return "Code can only have letters, numbers, - and _";
     return null;
   }
   async function save(row: ImportRow) {
@@ -308,8 +307,8 @@ function TreeImport({ mode, projectId, existing, onClose, onDone }: { mode: Mode
     if (under && !parent) throw new Error(`"${row.under}" not found — put the item it goes under higher up in the sheet`);
     const type = typeOf(row.type, Boolean(under))!;
     const created = mode === "WBS"
-      ? await api.createWbs(projectId, { code: (row.code ?? "").trim(), name: row.name.trim(), parent_id: parent, type, description: (row.description ?? "").trim(), planned_start: toDate(row.planned_start), planned_finish: toDate(row.planned_finish), priority: "Normal", status: "Not started", remarks: "", location_ids: [] })
-      : await api.createLocation(projectId, { code: row.code.trim(), name: row.name.trim(), parent_id: parent, type: type as "site" | "building" | "level" | "zone" });
+      ? await api.createWbs(projectId, { name: row.name.trim(), parent_id: parent, type, description: (row.description ?? "").trim(), planned_start: toDate(row.planned_start), planned_finish: toDate(row.planned_finish), priority: "Normal", status: "Not started", remarks: "", location_ids: [] })
+      : await api.createLocation(projectId, { name: row.name.trim(), parent_id: parent, type: type as "site" | "building" | "level" | "zone" });
     known.current.set(created.code.toLowerCase(), created.id);
     known.current.set(created.name.trim().toLowerCase(), created.id);
     return created;
@@ -317,7 +316,6 @@ function TreeImport({ mode, projectId, existing, onClose, onDone }: { mode: Mode
   return <ImportPage title={mode === "WBS" ? "Add work packages from Excel" : "Add locations from Excel"} fileName={mode === "WBS" ? "work-packages.csv" : "locations.csv"} onClose={onClose} onDone={onDone} check={check} save={save}
     intro={mode === "WBS" ? "One row per phase or work package. Put each phase above the packages that go under it." : "One row per place. Put each block above its floors, and each floor above its zones."}
     fields={mode === "WBS" ? [
-      { key: "code", label: "Code", example: "1.2", help: "leave empty and it is numbered for you" },
       { key: "name", label: "Name", required: true, example: "Ground floor slab" },
       { key: "type", label: "Type", example: "Work package", help: "Phase, Work package, Sub-package or Area (empty = phase at the top, work package under something)" },
       { key: "under", label: "Under", example: "Substructure", help: "code or name of the item it goes under; empty = top level" },
@@ -325,7 +323,6 @@ function TreeImport({ mode, projectId, existing, onClose, onDone }: { mode: Mode
       { key: "planned_finish", label: "Planned finish", example: "15/03/2027" },
       { key: "description", label: "Description" }
     ] : [
-      { key: "code", label: "Code", required: true, example: "B1-L2" },
       { key: "name", label: "Name", required: true, example: "Block 1 level 2" },
       { key: "type", label: "Type", example: "Level", help: "Site, Block, Level or Zone" },
       { key: "under", label: "Under", example: "B1", help: "code or name of the place it is in; empty = top level" }
@@ -379,10 +376,10 @@ function StarterPage({ projectId, list, onClose, onDone }: { projectId: string; 
     let added = 0;
     try {
       for (const [phase, packages] of chosen) {
-        const parent = await api.createWbs(projectId, { code: "", name: phase, parent_id: null, type: "phase", description: "", planned_start: null, planned_finish: null, priority: "Normal", status: "Not started", remarks: "", location_ids: [] });
+        const parent = await api.createWbs(projectId, { name: phase, parent_id: null, type: "phase", description: "", planned_start: null, planned_finish: null, priority: "Normal", status: "Not started", remarks: "", location_ids: [] });
         added += 1; setDone(added);
         for (const name of packages) {
-          await api.createWbs(projectId, { code: "", name, parent_id: parent.id, type: "package", description: "", planned_start: null, planned_finish: null, priority: "Normal", status: "Not started", remarks: "", location_ids: [] });
+          await api.createWbs(projectId, { name, parent_id: parent.id, type: "package", description: "", planned_start: null, planned_finish: null, priority: "Normal", status: "Not started", remarks: "", location_ids: [] });
           added += 1; setDone(added);
         }
       }
@@ -442,7 +439,7 @@ const form0Cancelled = (node: Partial<TreeRecord>) => (node.status_set ?? node.s
 
 function NodeDialog({ mode, projectId, node, parents, locations, members, onClose, onSaved }: { mode: Mode; projectId: string; node: Partial<TreeRecord>; parents: Row[]; locations: Option[]; members: Option[]; onClose: () => void; onSaved: () => void }) {
   const [form, setForm] = useState({
-    code: node.code ?? "", name: node.name ?? "", parent_id: node.parent_id ?? "", type: node.type ?? (mode === "WBS" ? (node.parent_id ? "package" : "phase") : "building"),
+    name: node.name ?? "", parent_id: node.parent_id ?? "", type: node.type ?? (mode === "WBS" ? (node.parent_id ? "package" : "phase") : "building"),
     description: node.description ?? "", responsible_user_id: node.responsible_user_id ?? "", responsible_department: node.responsible_department ?? "",
     planned_start: node.planned_start?.slice(0, 10) ?? "", planned_finish: node.planned_finish?.slice(0, 10) ?? "", priority: node.priority ?? "Normal", status: ["On hold", "Cancelled"].includes(node.status_set ?? node.status ?? "") ? (node.status_set ?? node.status)! : "auto", remarks: node.remarks ?? "",
     progress_weight: node.progress_weight ? String(node.progress_weight) : ""
@@ -458,16 +455,10 @@ function NodeDialog({ mode, projectId, node, parents, locations, members, onClos
   const set = (key: keyof typeof form) => (value: string) => setForm((current) => ({ ...current, [key]: value }));
   const parentOptions = parents.filter((row) => row.id !== node.id && !(node.path && row.path.startsWith(`${node.path}.`))).map((row) => ({ value: row.id, label: `${"  ".repeat(row.depth)}${row.code} — ${row.name}` }));
   const isPhase = form.type === "phase";
-  const codeChanging = Boolean(node.id && form.code.trim() && form.code.trim() !== node.code);
-  const below = node.id ? parents.filter((row) => node.path && row.path.startsWith(`${node.path}.`)).length : 0;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (mode === "WBS" && codeChanging) {
-      const message = `Change WBS code ${node.code} to ${form.code.trim()}?${below ? `\n\n${below} item(s) below it will be renumbered to match.` : ""}\n\nWork orders, BOQ, cost records and reports keep their link (they use the item, not the code) but will show the new code. The change is recorded in the history.`;
-      if (!window.confirm(message)) return;
-    }
-    const base = { code: form.code.trim(), name: form.name.trim(), parent_id: form.parent_id || null, type: form.type };
+    const base = { name: form.name.trim(), parent_id: form.parent_id || null, type: form.type };
     const input = mode === "WBS" ? {
       ...base,
       description: form.description.trim(), responsible_user_id: form.responsible_user_id || null, responsible_department: form.responsible_department.trim() || null,
@@ -475,7 +466,6 @@ function NodeDialog({ mode, projectId, node, parents, locations, members, onClos
       location_ids: isPhase ? [] : locationIds,
       ...(method === "manual" ? { progress_weight: Number(form.progress_weight) > 0 ? Number(form.progress_weight) : null } : {})
     } : base;
-    if (mode === "WBS" && node.id && !codeChanging) delete (input as Partial<typeof input>).code;
     const updateWbs = async (id: string) => {
       try { return await api.updateWbs(projectId, id, input); }
       catch (reason) {
@@ -487,7 +477,7 @@ The move is recorded in the history.`)) throw reason;
     };
     const saved = await action.run(() => node.id
       ? mode === "WBS" ? updateWbs(node.id) : api.updateLocation(projectId, node.id, input)
-      : mode === "WBS" ? api.createWbs(projectId, input) : api.createLocation(projectId, input as { code: string; name: string; parent_id: string | null; type: "site" | "building" | "level" | "zone" }));
+      : mode === "WBS" ? api.createWbs(projectId, input) : api.createLocation(projectId, input as { name: string; parent_id: string | null; type: "site" | "building" | "level" | "zone" }));
     if (saved) onSaved();
   }
 
@@ -507,10 +497,7 @@ The move is recorded in the history.`)) throw reason;
             </label>)}</div>}
         </div>}
       </div> },
-      { label: "Details", hint: "Code, scope, who is responsible and status.", content: <div className="grid gap-4 sm:grid-cols-2">
-          <label className={labelClass}>Code<input value={form.code} onChange={(event) => set("code")(event.target.value)} pattern="[A-Za-z0-9_\-]+(\.[A-Za-z0-9_\-]+)*" placeholder={node.id ? "Keep current" : "Automatic, e.g. 1.2"} className={inputClass} />
-            <span className="font-normal text-slate-500">{node.id ? codeChanging ? "Changing the code is recorded in the history." : "Stays the same when the item is moved." : "Leave empty and it is numbered for you."}</span>
-          </label>
+      { label: "Details", hint: "Scope, who is responsible and status.", content: <div className="grid gap-4 sm:grid-cols-2">
           <label className={labelClass}>Priority<Select value={form.priority} onChange={set("priority")} options={priorities} /></label>
           <label className={`${labelClass} sm:col-span-2`}>Description and scope<textarea rows={3} value={form.description} onChange={(event) => set("description")(event.target.value)} className={inputClass} /></label>
           <label className={labelClass}>Person responsible<Select value={form.responsible_user_id} onChange={set("responsible_user_id")} options={members} placeholder="Not set" /></label>
@@ -523,8 +510,7 @@ The move is recorded in the history.`)) throw reason;
             <span className="font-normal text-slate-500">Drawings and specifications can be attached on the package page after saving.</span></label>}
         </div> }
     ]} /> : <div className="grid gap-4 sm:grid-cols-2">
-      <label className={labelClass}><span>Code<Req /></span><input required pattern="[A-Za-z0-9_\-]+" value={form.code} onChange={(event) => set("code")(event.target.value)} placeholder="e.g. B1" className={inputClass} /></label>
-      <label className={labelClass}><span>Name<Req /></span><input required value={form.name} onChange={(event) => set("name")(event.target.value)} className={inputClass} /></label>
+      <label className={`${labelClass} sm:col-span-2`}><span>Name<Req /></span><input required value={form.name} onChange={(event) => set("name")(event.target.value)} className={inputClass} /></label>
       <label className={labelClass}>Under<Select value={form.parent_id} onChange={set("parent_id")} options={parentOptions} placeholder="Top level" /></label>
       <label className={labelClass}>Type<Select value={form.type} onChange={set("type")} options={locationTypes} /></label>
     </div>}
