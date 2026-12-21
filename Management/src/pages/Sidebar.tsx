@@ -8,44 +8,42 @@ import {
 import type { LucideIcon } from "lucide-react";
 import type { Can, ModuleName } from "./workspace/modules/types";
 import { moduleTitles } from "./workspace/modules/moduleRoutes";
+import { canOpenModule } from "./workspace/modules/features";
 
-interface NavItem { label: ModuleName; icon: LucideIcon; needs?: string[] }
+interface NavItem { label: ModuleName; icon: LucideIcon }
 interface NavGroup { name: string; hint: string; items: NavItem[] }
 
 const navGroups: NavGroup[] = [
   { name: "Home", hint: "", items: [{ label: "Dashboard", icon: Home }] },
   { name: "Site", hint: "Daily work on site", items: [
-    { label: "Work Orders", icon: ClipboardList, needs: ["work_orders.view"] },
-    { label: "Daily Logs", icon: ClipboardCheck, needs: ["daily_logs.view"] },
-    { label: "Quality & Inspections", icon: ShieldCheck, needs: ["inspections.view"] },
-    { label: "Site Coordination", icon: Activity, needs: ["site_issues.view"] }
+    { label: "Work Orders", icon: ClipboardList },
+    { label: "Daily Logs", icon: ClipboardCheck },
+    { label: "Quality & Inspections", icon: ShieldCheck },
+    { label: "Site Coordination", icon: Activity }
   ] },
   { name: "Plan", hint: "What to build and when", items: [
-    { label: "Planning & Schedule", icon: CalendarDays, needs: ["schedule_activities.view"] },
-    { label: "WBS & Work Packages", icon: Network, needs: ["wbs_nodes.view"] },
+    { label: "Planning & Schedule", icon: CalendarDays },
+    { label: "WBS & Work Packages", icon: Network },
     { label: "Projects", icon: FolderKanban }
   ] },
   { name: "Materials", hint: "Order, receive, stock", items: [
-    { label: "Materials & Procurement", icon: Package, needs: ["boq.view", "requisitions.view", "stock.view", "purchase_orders.view"] }
+    { label: "Materials & Procurement", icon: Package }
   ] },
   { name: "Money", hint: "Costs, labour, equipment", items: [
-    { label: "Cost Control", icon: CircleDollarSign, needs: ["cost_items.view"] },
-    { label: "Workforce", icon: UsersRound, needs: ["timesheets.view"] },
-    { label: "Equipment", icon: Truck, needs: ["project_assignments.view", "equipment.view"] }
+    { label: "Cost Control", icon: CircleDollarSign },
+    { label: "Workforce", icon: UsersRound },
+    { label: "Equipment", icon: Truck }
   ] },
   { name: "Reports", hint: "How the job is going", items: [
-    { label: "Progress & Performance", icon: ChartNoAxesCombined, needs: ["work_orders.view"] },
-    { label: "Reports", icon: FileText, needs: ["projects.view"] }
+    { label: "Progress & Performance", icon: ChartNoAxesCombined },
+    { label: "Reports", icon: FileText }
   ] }
 ];
 
-const setupItem: NavItem = { label: "Company & Project Setup", icon: Workflow, needs: ["company_resources.view", "project_assignments.view"] };
-const navItems = [...navGroups.flatMap((group) => group.items), setupItem];
+const setupItem: NavItem = { label: "Company & Project Setup", icon: Workflow };
 
 export function visibleModule(module: ModuleName, can: Can, hasAccess: boolean) {
-  if (!hasAccess) return true;
-  const item = navItems.find((entry) => entry.label === module);
-  return !item?.needs || item.needs.some((permission) => can(permission));
+  return !hasAccess || canOpenModule(module, can);
 }
 
 const itemClass = (active: boolean, collapsed = false) =>

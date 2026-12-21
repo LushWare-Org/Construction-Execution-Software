@@ -238,13 +238,18 @@ export interface SequencePlan {
   new_links: number;
   holds_added?: number;
 }
-export type MaterialAlert = "Covered" | "On order" | "Delivery late" | "Not due yet" | "Order soon" | "Order now" | "Too late" | "No date";
+export type MaterialAlert = "Covered" | "On order" | "Requested" | "Delivery late" | "Not due yet" | "Order soon" | "Order now" | "Too late" | "No date";
 export interface MaterialPlanLine {
-  id: string; material_id: string; material_code: string; material_name: string; unit_code: string | null; lead_time_days: number;
-  qty: number; covered_qty: number; short_qty: number; need_by: string | null; order_by: string | null; arrives: string | null; status: MaterialAlert;
+  id: string; material_id: string; material_code: string; material_name: string; unit_code: string | null; lead_time_days: number; supplier_name: string | null;
+  qty: number; covered_qty: number; requested_qty: number; short_qty: number; need_by: string | null; order_by: string | null; arrives: string | null; status: MaterialAlert;
   activity_id: string | null; activity_code: string | null; activity_title: string | null; activity_status: string | null; boq_item_no: string | null;
 }
-export interface MaterialPlan { today: string; buffer_days: number; lines: MaterialPlanLine[] }
+export interface ReorderLine {
+  material_id: string; material_code: string; material_name: string; unit_code: string | null; lead_time_days: number; supplier_name: string | null;
+  min_qty: number; reorder_qty: number | null; on_hand: number; incoming: number; due_use: number; projected: number; suggested_qty: number; below: boolean;
+}
+export interface MaterialPlan { today: string; buffer_days: number; lines: MaterialPlanLine[]; reorders: ReorderLine[] }
+export interface SupplierMaterial { supplier_id: string; material_id: string; lead_time_days: number; rate: number | null; preferred: boolean; supplier_name: string }
 export interface ReadinessBlocker { kind: "predecessor" | "gap" | "material" | "approval"; text: string; until?: string }
 export const LINK_TYPE_LABELS: Record<LinkType, string> = {
   FS: "Finish to start",
@@ -380,6 +385,25 @@ export interface CompanyRole {
   system: boolean;
 }
 
+export interface JobSetup extends CompanyRole {
+  permissions: string[];
+  people: number;
+  projects: number;
+  changed: boolean;
+}
+
+export interface JobChange {
+  id: string;
+  role_id: string | null;
+  role_name: string;
+  change: "Changed" | "Copied" | "Reset" | "Renamed" | "Deleted";
+  added: string[];
+  removed: string[];
+  note: string;
+  created_at: string;
+  changed_by: string;
+}
+
 export type CompanyResourceKey = "units" | "cost-codes" | "trades" | "workers" | "crews" | "equipment" | "suppliers" | "subcontractors" | "materials";
 export type CompanyResourceRecord = Record<string, string | number | boolean | null> & { id: string };
 export interface CrewMember { crew_id: string; worker_id: string; role: string }
@@ -513,6 +537,12 @@ export interface CompanyUser {
   updated_at: string;
   company_roles: Array<{ id: string; key: string; name: string }>;
   projects: Array<{ project_id: string; project_name: string; role_key: string | null; role_name: string | null }>;
+  person: { worker_id: string; employee_no: string; name: string } | null;
+}
+
+export interface PersonInfo {
+  worker_id: string; user_id: string | null; email: string | null; login_active: boolean | null;
+  projects: Array<{ project_id: string; project_name: string; job: string | null }>;
 }
 
 export interface DailyLog {
@@ -558,7 +588,18 @@ export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly body: Record<string, unknown> | null) { super(message); }
 }
 
+export interface ServiceRecordInput {
+  equipment_id: string; service_date: string; service_type: "Scheduled service" | "Repair" | "Inspection" | "Breakdown";
+  status: "Scheduled" | "Completed"; performed_by: string | null; cost: number | null; notes: string;
+}
+
+let previewJob: string | null = null;
+export function setPreviewJob(name: string | null) { previewJob = name; }
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  if (previewJob && (init.method ?? "GET").toUpperCase() !== "GET" && !path.startsWith("/platform/notifications")) {
+    throw new ApiError(`You are seeing the system as ${previewJob}. Nothing is saved in a preview — press Stop preview at the top first.`, 423, null);
+  }
   const send = () => fetch(`${baseUrl}/api${path}`, {
     ...init,
     credentials: "include",
@@ -607,9 +648,19 @@ export const api = {
   getPublicBranding: () => request<PublicBranding>("/public/branding"),
   getCompanySettings: () => request<CompanySettings>("/platform/admin/settings"),
   listCompanyRoles: () => request<CompanyRole[]>("/auth/admin/roles"),
+  listJobs: () => request<JobSetup[]>("/auth/admin/jobs"),
+  listJobChanges: (roleId?: string) => request<JobChange[]>(`/auth/admin/jobs/history${roleId ? `?role_id=${roleId}` : ""}`),
+  saveJobPermissions: (id: string, permissions: string[]) => request<{ added: string[]; removed: string[] }>(`/auth/admin/jobs/${id}/permissions`, { method: "PUT", body: JSON.stringify({ permissions }) }),
+  resetJob: (id: string) => request<{ added: string[]; removed: string[] }>(`/auth/admin/jobs/${id}/reset`, { method: "POST", body: "{}" }),
+  copyJob: (id: string, name: string) => request<CompanyRole>(`/auth/admin/jobs/${id}/copy`, { method: "POST", body: JSON.stringify({ name }) }),
+  renameJob: (id: string, name: string) => request<{ id: string; name: string }>(`/auth/admin/jobs/${id}`, { method: "PATCH", body: JSON.stringify({ name }) }),
+  deleteJob: (id: string) => request<void>(`/auth/admin/jobs/${id}`, { method: "DELETE" }),
   listCompanyUsers: () => request<CompanyUser[]>("/auth/admin/users"),
-  createCompanyUser: (input: { email: string; full_name: string; password: string; role_key: string; project_id?: string; project_role_key?: string }) =>
+  createCompanyUser: (input: { email: string; full_name: string; password: string; role_key: string; project_id?: string; project_role_key?: string; worker_id?: string }) =>
     request<CompanyUser>("/auth/admin/users", { method: "POST", body: JSON.stringify(input) }),
+  linkLoginToPerson: (userId: string, workerId: string | null) =>
+    request<CompanyUser>(`/auth/admin/users/${userId}/person`, { method: "PUT", body: JSON.stringify({ worker_id: workerId }) }),
+  listPeople: () => request<PersonInfo[]>("/resources/company/people"),
   updateCompanyUser: (id: string, input: { full_name?: string; is_active?: boolean; role_key?: string }) =>
     request<CompanyUser>(`/auth/admin/users/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
   resetCompanyUserPassword: (id: string, password: string) =>
@@ -624,6 +675,10 @@ export const api = {
     request<null>(`/resources/company/${resource}/${id}`, { method: "DELETE" }),
   listCrewMembers: () =>
     request<CrewMember[]>("/resources/company/crew-members"),
+  listSupplierMaterials: () =>
+    request<SupplierMaterial[]>("/resources/company/supplier-materials"),
+  setMaterialSuppliers: (materialId: string, suppliers: Array<Pick<SupplierMaterial, "supplier_id" | "lead_time_days" | "rate" | "preferred">>) =>
+    request<SupplierMaterial[]>(`/resources/company/materials/${materialId}/suppliers`, { method: "PUT", body: JSON.stringify({ suppliers }) }),
   setCrewMembers: (crewId: string, workerIds: string[]) =>
     request<CrewMember[]>(`/resources/company/crews/${crewId}/members`, { method: "PUT", body: JSON.stringify({ worker_ids: workerIds }) }),
   listLocations: (projectId: string) => request<TreeRecord[]>(`/projects/${projectId}/locations`),
@@ -706,6 +761,10 @@ export const api = {
     request<SequencePlan>(`/projects/${projectId}/wbs/${packageId}/apply-sequence`, { method: "POST", body: JSON.stringify(input) }),
   getProgress: (projectId: string) => request<Progress>(`${servicePath("reporting", projectId)}/progress`),
   listPlant: (projectId: string) => request<Row[]>(`/resources/projects/${projectId}/plant`),
+  listServiceRecords: (projectId: string) => request<Row[]>(`/resources/projects/${projectId}/service-records`),
+  saveServiceRecord: (projectId: string, id: string | null, input: ServiceRecordInput) =>
+    request<{ id: string }>(`/resources/projects/${projectId}/service-records${id ? `/${id}` : ""}`, { method: id ? "PUT" : "POST", body: JSON.stringify(input) }),
+  deleteServiceRecord: (projectId: string, id: string) => request<null>(`/resources/projects/${projectId}/service-records/${id}`, { method: "DELETE" }),
   listRequisitionLines: (projectId: string, id: string) => request<Row[]>(`/resources/projects/${projectId}/requisitions/${id}/lines`),
   listProcurementPurchaseOrders: (projectId: string) => request<Row[]>(`/resources/projects/${projectId}/procurement/purchase-orders`),
   deleteMaterialRequirement: (projectId: string, id: string) => request<null>(`/resources/projects/${projectId}/material-requirements/${id}`, { method: "DELETE" }),
@@ -751,6 +810,11 @@ export const api = {
   createMaterialRequirement: (projectId: string, input: { material_id?: string | null; boq_item_id?: string | null; activity_id?: string | null; qty: number; need_by?: string | null }) =>
     request<Record<string, unknown>>(`/resources/projects/${projectId}/material-requirements`, { method: "POST", body: JSON.stringify(input) }),
   getMaterialPlan: (projectId: string) => request<MaterialPlan>(`/resources/projects/${projectId}/material-requirements/plan`),
+  listReorderLevels: (projectId: string) => request<ReorderLine[]>(`/resources/projects/${projectId}/stock/reorder-levels`),
+  setReorderLevel: (projectId: string, materialId: string, input: { min_qty: number; reorder_qty: number | null }) =>
+    request<Record<string, unknown>>(`/resources/projects/${projectId}/stock/reorder-levels/${materialId}`, { method: "PUT", body: JSON.stringify(input) }),
+  deleteReorderLevel: (projectId: string, materialId: string) =>
+    request<null>(`/resources/projects/${projectId}/stock/reorder-levels/${materialId}`, { method: "DELETE" }),
   listRequisitions: (projectId: string) => request<Array<Record<string, unknown>>>(`/resources/projects/${projectId}/requisitions`),
   createRequisition: (projectId: string, input: { need_by?: string | null; lines: Array<Record<string, unknown>> }) =>
     request<Record<string, unknown>>(`/resources/projects/${projectId}/requisitions`, { method: "POST", body: JSON.stringify(input) }),

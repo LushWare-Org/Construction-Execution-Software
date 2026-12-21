@@ -186,7 +186,7 @@ const constraintSchema = z.object({
 }).refine((value) => !value.source_entity === !value.source_id, "Choose both the record type and the record");
 
 app.get("/projects/:projectId/constraints", async (request, reply) => {
-  const context = await projectContext(request, reply, "work_orders.view");
+  const context = await projectContext(request, reply, ["work_orders.view", "work_constraints.view"]);
   if (!context) return;
   return db.$queryRaw(Prisma.sql`
     select c.id, c.work_order_id, wo.code as work_order_code, wo.activity as work_order_activity, wo.status as work_order_status,

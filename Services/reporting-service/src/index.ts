@@ -56,7 +56,7 @@ app.get("/projects/:projectId/summary", async (request, reply) => {
       rejected_logs: Number(approvalRow?.rejected_logs ?? 0)
     },
     cost: cost[0] ?? { budget: 0, committed: 0, actual: 0 },
-    materials_to_order: materialPlan.lines.filter((line) => URGENT_MATERIAL_ALERTS.includes(line.status)).length,
+    materials_to_order: materialPlan.lines.filter((line) => URGENT_MATERIAL_ALERTS.includes(line.status)).length + materialPlan.reorders.filter((line) => line.below).length,
     stock_value: stock[0]?.value ?? 0
   };
 });

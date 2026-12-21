@@ -1,7 +1,6 @@
 import type { ModuleName } from "./types";
 
 export interface Guide { title: string; module: ModuleName; steps: string[]; roles?: string[]; memory?: Array<[string, string]>; needs?: string }
-export interface Term { term: string; also?: string; meaning: string }
 export interface TourStep { text: string; module: ModuleName; memory?: Array<[string, string]> }
 export interface Tour { intro: string; steps: TourStep[] }
 
@@ -84,12 +83,12 @@ export const guides: Guide[] = [
     "\"Download for Excel\" gives you the whole table."
   ] },
   { title: "Bring a list in from Excel", module: "Company & Project Setup", roles: ["company_admin"], needs: "company_resources.create", steps: [
-    "Open the list, for example Company setup → Workers, and press \"Add many from Excel\".",
+    "Open the list, for example Company lists → People, and press \"Add many from Excel\".",
     "Download the blank sheet, fill it in Excel, then copy the rows with the heading row and paste them in.",
     "Press \"Check the rows\". Fix any red rows in Excel, then press Add."
   ] },
   { title: "Add a person to the project", module: "Settings", roles: ["project_manager", "company_admin"], memory: [["tab.settings", "Project team"]], steps: [
-    "A company admin first makes their login in Settings → User logins.",
+    "A company admin first makes their login in Settings → Logins.",
     "Then open Settings → Project team, press \"Add a person\" and choose their job."
   ] },
   { title: "Book an inspection", module: "Quality & Inspections", roles: ["qa_qc", "site_engineer"], memory: [["new.inspections", "1"]], needs: "inspections.create", steps: [
@@ -105,48 +104,9 @@ export const guides: Guide[] = [
     "Check the hours and approve, or send back."
   ] },
   { title: "Change my password", module: "Settings", memory: [["tab.settings", "Profile"]], steps: [
-    "Open Settings → My profile and password.",
+    "Open Settings → My profile.",
     "Type your current password and the new one twice."
   ] }
-];
-
-export const glossary: Term[] = [
-  { term: "Activity", meaning: "One piece of work in the schedule, with a start date and a number of working days, e.g. \"Pour ground floor slab\"." },
-  { term: "Approval", meaning: "A check by a senior person before something counts — e.g. a daily report books cost only after it is approved." },
-  { term: "Blocker", also: "constraint", meaning: "Something stopping a work order: a missing drawing, material, permit, inspection and so on." },
-  { term: "BOQ", also: "Bill of Quantities", meaning: "The priced list of all the work in the contract: item, quantity, unit and rate." },
-  { term: "Budget", meaning: "The money planned for each cost code." },
-  { term: "Cost code", meaning: "A heading that cost is reported under, e.g. 03-200 Concrete slabs. Every cost is booked to one." },
-  { term: "Crew", also: "gang", meaning: "A group of workers led by one foreman. Work orders and daily reports are per crew." },
-  { term: "Critical path", meaning: "The chain of activities with no spare time. If any of them is late, the whole project finishes late." },
-  { term: "Daily report", also: "daily log", meaning: "The foreman's record of one day: work done, people, machines, materials, weather and delays." },
-  { term: "Delivery", also: "goods receipt, GRN", meaning: "A record of what actually arrived from a supplier. Adding it to stock raises the stock and books the cost." },
-  { term: "Float", also: "spare time", meaning: "How many days an activity can slip without making the project late. Critical activities have none." },
-  { term: "Hold point", also: "check", meaning: "An inspection or approval that must be cleared before work can carry on, e.g. rebar inspection before a pour." },
-  { term: "Lead time", also: "delivery time", meaning: "Days from ordering a material until it arrives on site." },
-  { term: "Location", meaning: "A place on site: a block, a floor or a zone." },
-  { term: "Milestone", meaning: "An activity with 0 days — a key date, like \"Roof complete\"." },
-  { term: "NCR", also: "non-conformance report", meaning: "A record that work does not meet the specification, and what will be done about it." },
-  { term: "Predecessor", also: "earlier work", meaning: "An activity that must happen before another one can start or finish." },
-  { term: "Progress", meaning: "How much of the work is done, worked out from approved daily reports and completed activities." },
-  { term: "Promised", also: "committed, commitment", meaning: "Money you have agreed to pay — approved purchase orders and subcontracts — that is not yet delivered or claimed." },
-  { term: "Purchase order", also: "PO", meaning: "An order to a supplier for materials at agreed prices." },
-  { term: "Rate", meaning: "The price per hour for a worker, trade or machine. Approved hours × rate = cost." },
-  { term: "Readiness", also: "can it start?", meaning: "Whether an activity can start now, or what it is waiting for: earlier work, material or a check." },
-  { term: "Request", also: "requisition", meaning: "Site asking for materials. Once approved it can become a purchase order." },
-  { term: "Retention", meaning: "Part of a subcontractor's payment kept back until the work is finished and defects are fixed." },
-  { term: "RFI", also: "request for information", meaning: "A question to the designer or client, e.g. about an unclear drawing." },
-  { term: "Spent", also: "actual cost", meaning: "Cost already booked: approved labour and machine hours, materials used, approved claims." },
-  { term: "Stock", meaning: "Material in the store that has been delivered but not yet used." },
-  { term: "Subcontract", meaning: "Part of the work given to another company, paid through claims." },
-  { term: "Timesheet", meaning: "Hours per worker per week, built from approved daily reports." },
-  { term: "Trade", meaning: "A worker's skill, e.g. Mason, Carpenter, Steel fixer." },
-  { term: "Unit", meaning: "How quantities are measured: m, m², m³, t, nr, bag, hr." },
-  { term: "Wait", also: "lag", meaning: "Days to wait after the earlier work before the next can start, e.g. 7 days of curing. A minus number means they overlap." },
-  { term: "WBS", also: "work breakdown", meaning: "The whole job split into phases and work packages." },
-  { term: "Work order", meaning: "A job given to one crew: what, where, how much and by when." },
-  { term: "Work package", meaning: "A part of the job that is planned, priced and tracked together, e.g. \"Ground floor slab\"." },
-  { term: "Working days", meaning: "Days the site works, set in Settings → Project details. Durations count only these." }
 ];
 
 const tour = (intro: string, ...steps: TourStep[]): Tour => ({ intro, steps });

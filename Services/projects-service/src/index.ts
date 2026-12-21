@@ -160,6 +160,10 @@ app.post("/projects/:projectId/memberships", async (request, reply) => {
       data: { project_id: context.projectId, user_id: member.id, ...resolved },
       select: membershipSelect
     });
+    await db.$executeRaw(Prisma.sql`
+      insert into public.project_resource_assignments (project_id, resource_type, resource_id)
+      select ${context.projectId}::uuid, 'worker', worker.id from public.company_workers worker where worker.user_id = ${member.id}::uuid
+      on conflict (project_id, resource_type, resource_id) do update set active = true`);
     return reply.code(201).send(serializeMembership(membership));
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return reply.code(409).send({ error: "User is already a project member" });
@@ -207,7 +211,13 @@ app.delete("/projects/:projectId/memberships/:membershipId", async (request, rep
   if (target?.user_id === context.userId) return reply.code(403).send({ error: "You cannot remove yourself from the project. Ask another manager or a company admin." });
   const problem = await lastOwnerCheck(context.projectId, params.data.membershipId, null);
   if (problem) return reply.code(problem.status).send({ error: problem.error });
-  await db.projectMembership.delete({ where: { id: params.data.membershipId } });
+  await db.$transaction([
+    db.projectMembership.delete({ where: { id: params.data.membershipId } }),
+    db.$executeRaw(Prisma.sql`
+      delete from public.project_resource_assignments
+      where project_id = ${context.projectId}::uuid and resource_type = 'worker'
+        and resource_id in (select id from public.company_workers where user_id = ${target?.user_id ?? null}::uuid)`)
+  ]);
   return reply.code(204).send();
 });
 

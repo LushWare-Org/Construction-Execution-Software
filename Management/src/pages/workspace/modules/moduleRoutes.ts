@@ -23,7 +23,7 @@ export const moduleRoutes: Record<ModuleName, string> = {
 export const moduleTitles: Record<ModuleName, string> = {
   Dashboard: "My work today",
   Projects: "Projects",
-  "Company & Project Setup": "Company setup",
+  "Company & Project Setup": "Company lists",
   "WBS & Work Packages": "Work breakdown",
   "Planning & Schedule": "Schedule",
   "Work Orders": "Work orders",

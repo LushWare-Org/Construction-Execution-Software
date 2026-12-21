@@ -21,7 +21,7 @@ export interface ReadinessRow {
 const readinessTone = (value: string) => value === "Ready to start" || value === "Done" ? "green" : value.startsWith("Waiting") || value === "On hold" ? "amber" : value === "Cancelled" ? undefined : "blue";
 
 export const materialAlertTone: Record<MaterialAlert, string | undefined> = {
-  "Too late": "red", "Order now": "red", "Delivery late": "amber", "Order soon": "amber", "No date": "amber", "Not due yet": undefined, "On order": "blue", Covered: "green"
+  "Too late": "red", "Order now": "red", "Delivery late": "amber", "Order soon": "amber", "No date": "amber", "Not due yet": undefined, Requested: "blue", "On order": "blue", Covered: "green"
 };
 export const materialAlertHelp: Record<MaterialAlert, string> = {
   "Too late": "Even if ordered today, it arrives after it is needed",
@@ -30,6 +30,7 @@ export const materialAlertHelp: Record<MaterialAlert, string> = {
   "Order soon": "The latest order date is within 7 days",
   "No date": "Short, but no need-by date — link an activity or set a date",
   "Not due yet": "Short, but there is still time before the order date",
+  Requested: "Asked for in a request or purchase order that is not approved yet",
   "On order": "Covered by an open purchase order that arrives in time",
   Covered: "Covered by stock on hand"
 };
@@ -140,7 +141,7 @@ export function ApplySequenceDialog({ projectId, packageId, packages, defaultSta
 
   return <Dialog inline title="Apply a standard work sequence" onClose={onClose} onSubmit={submit} busy={busy} submitLabel="Apply sequence" error={error}>
     <p className="max-w-3xl text-sm text-slate-600">A sequence is a saved list of steps in the usual order, for example formwork → rebar → inspection → concrete. Applying it adds the missing activities and links them in that order.</p>
-    {templates?.length === 0 ? <p className="text-sm text-slate-600">No sequences yet. A company administrator can add them in Settings → Work sequences.</p> : <>
+    {templates?.length === 0 ? <p className="text-sm text-slate-600">No sequences yet. A company administrator can add them in Settings → Work templates.</p> : <>
       <div className="grid max-w-4xl gap-4 sm:grid-cols-3">
         <label className={fieldLabel}>Sequence<select required value={templateId} onChange={(event) => setTemplateId(event.target.value)} className={fieldClass}>
           <option value="">{templates ? "Choose…" : "Loading…"}</option>{templates?.map((template) => <option key={template.id} value={template.id}>{template.name} ({template.steps.length} steps)</option>)}

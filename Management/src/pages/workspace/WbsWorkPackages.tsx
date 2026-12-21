@@ -1,15 +1,16 @@
 import { Fragment, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, Boxes, ChartBar, Check, ChevronDown, ChevronRight, ClipboardList, Clock, Copy, Eye, FileSpreadsheet, FileText, GitBranch, History, Layers, Lock, Map, Network, Package, Paperclip, Plus, ShieldCheck, Wrench } from "lucide-react";
-import { api, ApiError, type ActivityRecord, type TreeRecord, type WbsDetail, type WbsHistoryEvent, type WbsImpact, type WbsLink, type WbsProgress, LINK_TYPE_LABELS, PROGRESS_METHOD_LABELS } from "../../lib/api";
-import { Dialog, Empty, FormTabs, MetricCompact, ModuleFrame, Req, Notice, Pagination, Panel, Pill, ProgressBar, iconButtonClass, Select, TableToolbar, TabBar, day, inputClass, labelClass, linkButtonClass, money, num, secondaryButtonClass, takeRemembered, tdClass, text, thClass, useAction, useLoader, usePage } from "./modules/components";
-import { useRefs } from "./modules/refs";
-import { ImportPage, toDate, type ImportRow } from "./modules/importer";
+import { api, ApiError, type Row as BoqRow, type ActivityRecord, type TreeRecord, type WbsDetail, type WbsHistoryEvent, type WbsImpact, type WbsLink, type WbsProgress, LINK_TYPE_LABELS, PROGRESS_METHOD_LABELS } from "../../lib/api";
+import { Dialog, Empty, FormTabs, MetricCompact, ModuleFrame, Req, Notice, RowsTable, rowButton, Pagination, Panel, Pill, ProgressBar, iconButtonClass, Select, TableToolbar, TabBar, day, inputClass, labelClass, linkButtonClass, money, num, secondaryButtonClass, takeRemembered, tdClass, text, thClass, useAction, useLoader, usePage } from "./modules/components";
+import { allowedTabs, featureCatalog } from "./modules/features";
+import { useRefs, type Refs } from "./modules/refs";
+import { ImportPage, findBy, toDate, toNumber, type ImportRow } from "./modules/importer";
 import { ActivitySequence, ApplySequenceDialog, BlockerList, ReadinessToggle, StepCell, materialAlertHelp, materialAlertTone, needsOrdering, useExpanded } from "./modules/readiness";
 import { ActivityDialog } from "./PlanningSchedule";
 import { suggestWbs } from "../../lib/wbs-match";
 import type { Can, ModuleName, ModulePageProps } from "./modules/types";
 
-type Mode = "WBS" | "Locations";
+type Mode = "WBS" | "Locations" | "BOQ";
 type Option = { value: string; label: string };
 type Row = TreeRecord & { depth: number; hasChildren: boolean };
 type Navigate = (module: ModuleName) => void;
@@ -65,23 +66,29 @@ function Progress({ value }: { value: number | null | undefined }) {
 }
 
 export function WbsWorkPackages({ projectLabel, selectedProjectId, can, onNavigate }: ModulePageProps) {
-  const [mode, setMode] = useState<Mode>(() => takeRemembered("tab.wbs") === "Locations" ? "Locations" : "WBS");
+  const [savedMode, setMode] = useState<Mode>(() => { const saved = takeRemembered("tab.wbs"); return saved === "Locations" || saved === "BOQ" ? saved : "WBS"; });
+  const allowed = allowedTabs("WBS & Work Packages", can) as Mode[];
+  const mode: Mode = allowed.includes(savedMode) ? savedMode : allowed[0] ?? "WBS";
+  const boqRefs = useRefs(selectedProjectId, mode === "BOQ" ? ["units", "cost-codes", "wbs"] : []);
   const [open, setOpen] = useState<{ id: string; section?: string } | null>(null);
   const [adding, setAdding] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const openItem = (id: string, section?: string) => { setOpen({ id, section }); window.scrollTo({ top: 0 }); };
-  const modeTabs: Record<string, Mode> = { "Work packages": "WBS", Locations: "Locations" };
+  const modeTabs: Record<string, Mode> = Object.fromEntries(featureCatalog.find((page) => page.module === "WBS & Work Packages")!.tabs
+    .filter((item) => allowed.includes(item.key as Mode)).map((item) => [item.label, item.key as Mode]));
+  const modeLabel = Object.keys(modeTabs).find((key) => modeTabs[key] === mode) ?? "Work packages";
   if (adding && selectedProjectId) return <ActivityDialog projectId={selectedProjectId} editing={{ wbs_node_id: adding }} canEdit={can("schedule_activities.edit")} canOverride={can("schedule_activities.approve")} onClose={() => setAdding(null)}
     onSaved={(message) => { setAdding(null); setNotice(`${message} It also shows in Schedule.`); setVersion((current) => current + 1); }} />;
   if (mode === "WBS" && open && selectedProjectId) return <div className="space-y-5">
     {notice && <Notice notice={notice} onClose={() => setNotice(null)} />}
     <WbsDetailView key={`${open.id}:${version}`} projectId={selectedProjectId} id={open.id} section={open.section} can={can} onNavigate={onNavigate} onAddActivity={setAdding} onBack={() => setOpen(null)} onOpen={openItem} onRemoved={(message) => { setOpen(null); setNotice(message); setVersion((current) => current + 1); }} />
   </div>;
-  return <ModuleFrame title="Work breakdown" description="The whole job split into work packages, and the locations where the work happens." projectLabel={projectLabel}>
-    <section className="rounded-xl border border-slate-200 bg-white"><TabBar tabs={Object.keys(modeTabs)} active={mode === "WBS" ? "Work packages" : "Locations"} onChange={(value) => { setMode(modeTabs[value]); setOpen(null); }} /></section>
+  return <ModuleFrame title="Work breakdown" description="The whole job split into work packages, the locations where the work happens, and the Bill of Quantities." projectLabel={projectLabel}>
+    <section className="rounded-xl border border-slate-200 bg-white"><TabBar tabs={Object.keys(modeTabs)} active={modeLabel} onChange={(value) => { setMode(modeTabs[value]); setOpen(null); }} /></section>
     {notice && <Notice notice={notice} onClose={() => setNotice(null)} />}
     {!selectedProjectId ? <Panel title="Structure" icon={Network}><Empty>Select a project first.</Empty></Panel>
+      : mode === "BOQ" ? <BoqTab projectId={selectedProjectId} can={can} refs={boqRefs} onChanged={() => setVersion((current) => current + 1)} />
       : <Tree key={`${mode}:${version}`} mode={mode} projectId={selectedProjectId} can={can} onNavigate={onNavigate} onAddActivity={setAdding} onOpen={openItem} />}
   </ModuleFrame>;
 }
@@ -824,4 +831,92 @@ function HistoryChanges({ event }: { event: WbsHistoryEvent }) {
 
 function Field({ label, wide = false, children }: { label: string; wide?: boolean; children: ReactNode }) {
   return <div className={wide ? "sm:col-span-2" : ""}><dt className="text-xs font-bold text-slate-500">{label}</dt><dd className="mt-1 text-slate-700">{children}</dd></div>;
+}
+
+export function BoqTab({ projectId, can, refs, onChanged }: { projectId: string; can: Can; refs: Refs; onChanged: () => void }) {
+  const list = useLoader(() => api.listBoq(projectId), [projectId], [] as BoqRow[]);
+  const action = useAction();
+  const [editing, setEditing] = useState<BoqRow | null>(null);
+  const [importing, setImporting] = useState(false);
+  const total = list.data.reduce((sum, row) => sum + Number(row.amount ?? Number(row.qty) * Number(row.rate)), 0);
+  async function remove(row: BoqRow) {
+    if (!window.confirm(`Delete BOQ item ${text(row.item_no)}?`)) return;
+    if (await action.run(() => api.deleteBoqItem(projectId, String(row.id)), "BOQ item deleted.") !== undefined) { void list.reload(); onChanged(); }
+  }
+  if (editing) return <BoqDialog projectId={projectId} refs={refs} row={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); action.setNotice("BOQ item saved."); void list.reload(); onChanged(); }} />;
+  if (importing) return <BoqImport projectId={projectId} refs={refs} onClose={() => setImporting(false)} onDone={(added) => { setImporting(false); void list.reload(); onChanged(); if (added) action.setNotice(`${added} BOQ item${added === 1 ? "" : "s"} added.`); }} />;
+  return <Panel title={`Bill of Quantities · total ${money(total)}`} icon={Package} action={can("boq.create") ? "Add item" : undefined} onAction={() => setEditing({})} primaryAction>
+    <div className="grid gap-3 p-4">
+      <Notice error={action.error ?? list.error} notice={action.notice} onClose={action.clear} />
+      {can("boq.create") && <div><button type="button" className={secondaryButtonClass} onClick={() => setImporting(true)}><FileSpreadsheet size={16} />Add many from Excel</button></div>}
+    </div>
+    <RowsTable rows={list.data} empty="No BOQ items yet." columns={[
+      { label: "Item", render: (row) => <strong className="text-slate-800">{text(row.item_no)}</strong> },
+      { label: "Description", render: (row) => text(row.description) },
+      { label: "WBS", render: (row) => text(row.wbs_code) },
+      { label: "Cost code", render: (row) => text(row.cost_code) },
+      { label: "Quantity", right: true, render: (row) => `${num(row.qty)} ${text(row.unit_code, "")}` },
+      { label: "Rate", right: true, render: (row) => money(row.rate) },
+      { label: "Amount", right: true, render: (row) => <strong>{money(row.amount ?? Number(row.qty) * Number(row.rate))}</strong> }
+    ]} onEdit={can("boq.edit") ? setEditing : undefined} actions={can("boq.delete") ? (row) => <button type="button" className={rowButton("red")} onClick={() => void remove(row)}>Delete</button> : undefined} footer={<tfoot><tr className="border-t-2 border-slate-200"><td colSpan={6} className={`${tdClass} text-right font-bold`}>Total</td><td className={`${tdClass} text-right font-extrabold tabular-nums`}>{money(total)}</td><td /></tr></tfoot>} />
+  </Panel>;
+}
+
+function BoqImport({ projectId, refs, onClose, onDone }: { projectId: string; refs: Refs; onClose: () => void; onDone: (added: number) => void }) {
+  const units = (refs.rows.units ?? []) as BoqRow[];
+  const wbs = (refs.rows.wbs ?? []) as BoqRow[];
+  const codes = (refs.rows["cost-codes"] ?? []) as BoqRow[];
+  const lookup = (rows: BoqRow[], value: string | undefined) => value?.trim() ? findBy(rows, value, "code", "name")?.id : null;
+  function check(row: ImportRow) {
+    const qty = toNumber(row.qty);
+    const rate = toNumber(row.rate);
+    if (qty === undefined || qty === null) return "Quantity is not a number";
+    if (rate === undefined || rate === null) return "Rate is not a number";
+    if (lookup(units, row.unit) === undefined) return `Unit "${row.unit}" not found`;
+    if (lookup(wbs, row.wbs) === undefined) return `Work package "${row.wbs}" not found`;
+    if (lookup(codes, row.cost_code) === undefined) return `Cost code "${row.cost_code}" not found`;
+    return null;
+  }
+  return <ImportPage title="Add BOQ items from Excel" fileName="boq.csv" onClose={onClose} onDone={onDone} check={check}
+    intro="Copy the bill of quantities from Excel. Each row is one item."
+    save={(row) => api.createBoqItem(projectId, {
+      item_no: row.item_no.trim(), description: row.description.trim(), qty: Number(toNumber(row.qty)), rate: Number(toNumber(row.rate)),
+      unit_id: lookup(units, row.unit) as string | null, wbs_node_id: lookup(wbs, row.wbs) as string | null, cost_code_id: lookup(codes, row.cost_code) as string | null
+    })}
+    fields={[
+      { key: "item_no", label: "Item no.", required: true, example: "3.2.1" },
+      { key: "description", label: "Description", required: true, example: "Grade 25 concrete in ground slab" },
+      { key: "unit", label: "Unit", example: "m3", help: "must already be in Company lists → Units" },
+      { key: "qty", label: "Quantity", required: true, example: "42.5" },
+      { key: "rate", label: "Rate", required: true, example: "28500" },
+      { key: "wbs", label: "Work package", example: "1.3", help: "code or name from Work breakdown" },
+      { key: "cost_code", label: "Cost code", example: "03-200" }
+    ]} />;
+}
+
+function BoqDialog({ projectId, refs, row, onClose, onSaved }: { projectId: string; refs: Refs; row: BoqRow; onClose: () => void; onSaved: () => void }) {
+  const [form, setForm] = useState({ item_no: text(row.item_no, ""), description: text(row.description, ""), qty: text(row.qty, ""), rate: text(row.rate, ""), unit_id: text(row.unit_id, ""), wbs_node_id: text(row.wbs_node_id, ""), cost_code_id: text(row.cost_code_id, "") });
+  const action = useAction();
+  const set = (key: keyof typeof form) => (value: string) => setForm((current) => ({ ...current, [key]: value }));
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const input = { item_no: form.item_no, description: form.description, qty: Number(form.qty), rate: Number(form.rate), unit_id: form.unit_id || null, wbs_node_id: form.wbs_node_id || null, cost_code_id: form.cost_code_id || null };
+    if (await action.run(() => row.id ? api.updateBoqItem(projectId, String(row.id), input) : api.createBoqItem(projectId, input)) !== undefined) onSaved();
+  }
+  return <Dialog inline title={row.id ? `Edit BOQ item ${text(row.item_no)}` : "Add BOQ item"} onClose={onClose} onSubmit={submit} busy={action.busy} error={action.error}>
+    <FormTabs tabs={[
+    { label: "The item", required: true, content: <div className="grid gap-4 sm:grid-cols-2">
+      <label className={labelClass}><span>Item no.<Req /></span><input required value={form.item_no} onChange={(event) => set("item_no")(event.target.value)} placeholder="e.g. 3.2.1" className={inputClass} /></label>
+      <label className={labelClass}>Unit<Select value={form.unit_id} onChange={set("unit_id")} options={refs.options("units")} placeholder="Not set" /></label>
+      <label className={`${labelClass} sm:col-span-2`}><span>Description<Req /></span><input required value={form.description} onChange={(event) => set("description")(event.target.value)} className={inputClass} /></label>
+      <label className={labelClass}><span>Quantity<Req /></span><input type="number" inputMode="decimal" min={0} step="any" required value={form.qty} onChange={(event) => set("qty")(event.target.value)} className={inputClass} /></label>
+      <label className={labelClass}><span>Rate<Req /></span><input type="number" inputMode="decimal" min={0} step="any" required value={form.rate} onChange={(event) => set("rate")(event.target.value)} className={inputClass} /></label>
+      <p className="text-right text-base text-slate-700 sm:col-span-2">Amount: <strong>{money(Number(form.qty) * Number(form.rate))}</strong></p>
+    </div> },
+    { label: "Links", hint: "Link it to the work breakdown and a cost code so progress and costs line up with the contract.", content: <div className="grid gap-4 sm:grid-cols-2">
+      <label className={labelClass}>Work breakdown item<Select value={form.wbs_node_id} onChange={set("wbs_node_id")} options={refs.options("wbs")} placeholder="Not linked" /></label>
+      <label className={labelClass}>Cost code<Select value={form.cost_code_id} onChange={set("cost_code_id")} options={refs.options("cost-codes")} placeholder="Not set" /></label>
+    </div> }
+    ]} />
+  </Dialog>;
 }

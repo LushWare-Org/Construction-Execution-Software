@@ -67,18 +67,6 @@ const north: SeedProject = {
       { crew_id: "Pipe laying crew A", attendance_date: "2026-12-10", present: 7, absent: 1, hours: 63, notes: "One operative on leave", status: "Draft" },
       { crew_id: "Plant operators", attendance_date: "2026-12-10", present: 5, absent: 0, hours: 50, status: "Draft" }
     ],
-    equipment: [
-      { name: "Excavator 20 t", description: "Trenching, Zone A", asset_tag: "EX-201", category: "Earthmoving", operator: "N. Bandara", hours_used: 612, next_service: "2026-12-18", daily_rate: 650, status: "Operating" },
-      { name: "Excavator 14 t", description: "Trenching, Zone B", asset_tag: "EX-142", category: "Earthmoving", operator: "P. Dias", hours_used: 488, next_service: "2026-12-12", daily_rate: 520, status: "Service due" },
-      { name: "Backhoe loader", asset_tag: "BL-07", category: "Earthmoving", operator: "S. Jayasuriya", hours_used: 395, next_service: "2027-01-08", daily_rate: 380, status: "Operating" },
-      { name: "Plate compactor", asset_tag: "PC-15", category: "Compaction", hours_used: 140, daily_rate: 60, status: "Idle" },
-      { name: "Dewatering pump 6\"", description: "Impeller replacement", asset_tag: "DP-03", category: "Power & pumps", hours_used: 820, daily_rate: 95, status: "Under repair" }
-    ],
-    service_records: [
-      { equipment_id: "Excavator 20 t", service_date: "2026-11-18", service_type: "Scheduled service", performed_by: "Plant workshop", cost: 840, notes: "500 h service", status: "Completed" },
-      { equipment_id: "Excavator 14 t", service_date: "2026-12-12", service_type: "Scheduled service", performed_by: "Plant workshop", status: "Scheduled" },
-      { equipment_id: "Dewatering pump 6\"", service_date: "2026-12-08", service_type: "Repair", performed_by: "Pump specialist", cost: 1250, notes: "Impeller and seals", status: "Scheduled" }
-    ],
     progress_entries: [
       { title: "Pipe laying Zone A", report_date: "2026-12-05", wbs_code: "1.1", planned_qty: 900, actual_qty: 820, unit: "m", percent_complete: 72, status: "Approved" },
       { title: "Pipe laying Zone B", report_date: "2026-12-05", wbs_code: "1.1", planned_qty: 600, actual_qty: 110, unit: "m", percent_complete: 18, status: "Submitted" },
@@ -159,13 +147,6 @@ const east: SeedProject = {
     attendance: [
       { crew_id: "Enabling works crew", attendance_date: "2026-12-10", present: 7, absent: 0, hours: 63, status: "Approved" },
       { crew_id: "Site engineering team", attendance_date: "2026-12-10", present: 3, absent: 0, hours: 27, status: "Approved" }
-    ],
-    equipment: [
-      { name: "Mini excavator 5 t", description: "Trial pits and diversions", asset_tag: "EX-051", category: "Earthmoving", operator: "L. Herath", hours_used: 74, next_service: "2027-01-20", daily_rate: 240, status: "Operating" },
-      { name: "Generator 60 kVA", asset_tag: "GN-60", category: "Power & pumps", hours_used: 30, daily_rate: 110, status: "Idle" }
-    ],
-    service_records: [
-      { equipment_id: "Generator 60 kVA", service_date: "2026-12-02", service_type: "Inspection", performed_by: "Hire company", cost: 0, notes: "On-hire inspection", status: "Completed" }
     ],
     progress_entries: [
       { title: "Utility diversions", report_date: "2026-12-10", wbs_code: "2.1", planned_qty: 400, actual_qty: 60, unit: "m", percent_complete: 15, status: "Submitted" }

@@ -23,13 +23,13 @@ export function registerBaselineRoutes(service: Service) {
     order by base.created_at desc`;
 
   app.get("/projects/:projectId/schedule/baselines", async (request, reply) => {
-    const context = await projectContext(request, reply, "schedule_activities.view");
+    const context = await projectContext(request, reply, ["schedule_activities.view", "schedule_timeline.view"]);
     if (!context) return;
     return db.$queryRaw<BaselineRow[]>(listQuery(Prisma.sql`where base.project_id = ${context.projectId}::uuid`));
   });
 
   app.get("/projects/:projectId/schedule/baselines/:baselineId", async (request, reply) => {
-    const context = await projectContext(request, reply, "schedule_activities.view");
+    const context = await projectContext(request, reply, ["schedule_activities.view", "schedule_timeline.view"]);
     if (!context) return;
     const params = idParams.safeParse(request.params);
     if (!params.success) return reply.code(400).send({ error: "Invalid baseline" });

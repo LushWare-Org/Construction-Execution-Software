@@ -97,7 +97,7 @@ export function registerProcurementRoutes(service: Service) {
   });
 
   app.get("/projects/:projectId/material-requirements", async (request, reply) => {
-    const context = await projectContext(request, reply, "material_requirements.view");
+    const context = await projectContext(request, reply, ["material_requirements.view", "material_needs_list.view"]);
     if (!context) return;
     return db.$queryRaw(Prisma.sql`
       select mr.*, material.code as material_code, material.name as material_name,
@@ -132,8 +132,10 @@ export function registerProcurementRoutes(service: Service) {
     if (!context) return;
     const params = idParamsSchema.safeParse(request.params);
     if (!params.success) return reply.code(400).send({ error: "Invalid material requirement" });
-    const removed = await db.$executeRaw(Prisma.sql`delete from public.material_requirements where id = ${params.data.id}::uuid and project_id = ${context.projectId}::uuid`);
-    if (removed === 0) return reply.code(404).send({ error: "Material requirement not found" });
+    const found = await db.$queryRaw<Array<{ from_schedule: boolean }>>(Prisma.sql`select from_schedule from public.material_requirements where id = ${params.data.id}::uuid and project_id = ${context.projectId}::uuid`);
+    if (!found[0]) return reply.code(404).send({ error: "Material requirement not found" });
+    if (found[0].from_schedule) return reply.code(409).send({ error: "This need comes from the activity in Schedule. Change or remove it there." });
+    await db.$executeRaw(Prisma.sql`delete from public.material_requirements where id = ${params.data.id}::uuid and project_id = ${context.projectId}::uuid`);
     return reply.code(204).send();
   });
 
@@ -462,7 +464,7 @@ export function registerProcurementRoutes(service: Service) {
   });
 
   app.get("/projects/:projectId/material-requirements/plan", async (request, reply) => {
-    const context = await projectContext(request, reply, "material_requirements.view");
+    const context = await projectContext(request, reply, ["material_requirements.view", "material_order_plan.view"]);
     if (!context) return;
     return loadMaterialPlan(db, context.projectId);
   });
@@ -506,7 +508,11 @@ export function registerProcurementRoutes(service: Service) {
         (select rate.hourly::float8 from public.equipment_rates rate
           where (rate.equipment_id = plant.id or (rate.equipment_id is null and rate.equipment_class = plant.class))
             and rate.effective_from <= current_date and (rate.effective_to is null or rate.effective_to >= current_date)
-          order by (rate.equipment_id is null), rate.effective_from desc limit 1) as hourly_rate
+          order by (rate.equipment_id is null), rate.effective_from desc limit 1) as hourly_rate,
+        (select min(service.service_date)::text from public.service_records service
+          where service.equipment_id = plant.id and service.status = 'Scheduled' and service.service_type in ('Scheduled service', 'Inspection')) as next_service,
+        exists(select 1 from public.service_records service
+          where service.equipment_id = plant.id and service.status = 'Scheduled' and service.service_type in ('Repair', 'Breakdown')) as under_repair
       from public.project_resource_assignments assignment
       join public.company_equipment plant on plant.id = assignment.resource_id
       left join usage on usage.equipment_id = plant.id
@@ -514,6 +520,69 @@ export function registerProcurementRoutes(service: Service) {
       where assignment.project_id = ${context.projectId}::uuid and assignment.resource_type = 'equipment'
       order by plant.asset_tag
     `);
+  });
+
+  const serviceSchema = z.object({
+    equipment_id: z.uuid(),
+    service_date: z.iso.date(),
+    service_type: z.enum(["Scheduled service", "Repair", "Inspection", "Breakdown"]),
+    status: z.enum(["Scheduled", "Completed"]),
+    performed_by: z.string().trim().max(200).nullable().optional(),
+    cost: z.number().min(0).nullable().optional(),
+    notes: z.string().trim().max(1000).optional()
+  });
+
+  app.get("/projects/:projectId/service-records", async (request, reply) => {
+    const context = await projectContext(request, reply, "service_records.view");
+    if (!context) return;
+    return db.$queryRaw(Prisma.sql`
+      select service.id, service.equipment_id, service.service_date::text as service_date, service.service_type, service.status,
+        service.performed_by, service.cost::float8 as cost, service.notes, machine.asset_tag, machine.name as machine_name
+      from public.service_records service
+      join public.company_equipment machine on machine.id = service.equipment_id
+      where service.project_id = ${context.projectId}::uuid
+      order by (service.status = 'Completed'), service.service_date desc`);
+  });
+
+  async function saveService(request: Parameters<typeof projectContext>[0], reply: Parameters<typeof projectContext>[1], id: string | null) {
+    const context = await projectContext(request, reply, id ? "service_records.edit" : "service_records.create");
+    if (!context) return;
+    const parsed = serviceSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: "Invalid service record", details: z.flattenError(parsed.error) });
+    const input = parsed.data;
+    const onProject = await db.$queryRaw<Array<{ ok: boolean }>>(Prisma.sql`
+      select exists(select 1 from public.project_resource_assignments where project_id = ${context.projectId}::uuid and resource_type = 'equipment' and resource_id = ${input.equipment_id}::uuid) as ok`);
+    if (!onProject[0]?.ok) return reply.code(400).send({ error: "This machine is not on this project. Add it under Company lists → On this project → Machines." });
+    const rows = id
+      ? await db.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+          update public.service_records set equipment_id = ${input.equipment_id}::uuid, service_date = ${input.service_date}::date, service_type = ${input.service_type},
+            status = ${input.status}, performed_by = ${input.performed_by ?? null}, cost = ${input.cost ?? null}, notes = ${input.notes ?? ""}, updated_by = ${context.userId}::uuid
+          where id = ${id}::uuid and project_id = ${context.projectId}::uuid returning id`)
+      : await db.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+          insert into public.service_records (project_id, equipment_id, service_date, service_type, status, performed_by, cost, notes, created_by, updated_by)
+          values (${context.projectId}::uuid, ${input.equipment_id}::uuid, ${input.service_date}::date, ${input.service_type}, ${input.status},
+            ${input.performed_by ?? null}, ${input.cost ?? null}, ${input.notes ?? ""}, ${context.userId}::uuid, ${context.userId}::uuid)
+          returning id`);
+    if (!rows[0]) return reply.code(404).send({ error: "Service record not found" });
+    return reply.code(id ? 200 : 201).send(rows[0]);
+  }
+
+  app.post("/projects/:projectId/service-records", (request, reply) => saveService(request, reply, null));
+
+  app.put("/projects/:projectId/service-records/:id", async (request, reply) => {
+    const params = idParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.code(400).send({ error: "Invalid service record" });
+    return saveService(request, reply, params.data.id);
+  });
+
+  app.delete("/projects/:projectId/service-records/:id", async (request, reply) => {
+    const context = await projectContext(request, reply, "service_records.delete");
+    if (!context) return;
+    const params = idParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.code(400).send({ error: "Invalid service record" });
+    const removed = await db.$executeRaw(Prisma.sql`delete from public.service_records where id = ${params.data.id}::uuid and project_id = ${context.projectId}::uuid`);
+    if (removed === 0) return reply.code(404).send({ error: "Service record not found" });
+    return reply.code(204).send();
   });
 
   app.get("/projects/:projectId/stores", async (request, reply) => {
@@ -545,6 +614,38 @@ export function registerProcurementRoutes(service: Service) {
       where sb.project_id = ${context.projectId}::uuid
       order by store.code, material.code
     `);
+  });
+
+  app.get("/projects/:projectId/stock/reorder-levels", async (request, reply) => {
+    const context = await projectContext(request, reply, "stock.view");
+    if (!context) return;
+    return (await loadMaterialPlan(db, context.projectId)).reorders;
+  });
+
+  app.put("/projects/:projectId/stock/reorder-levels/:materialId", async (request, reply) => {
+    const context = await projectContext(request, reply, "stock.edit");
+    if (!context) return;
+    const params = z.object({ projectId: z.uuid(), materialId: z.uuid() }).safeParse(request.params);
+    const parsed = z.object({ min_qty: z.number().nonnegative(), reorder_qty: z.number().positive().nullable().optional() }).safeParse(request.body);
+    if (!params.success || !parsed.success) return reply.code(400).send({ error: "Give a minimum of zero or more, and an order quantity above zero if you set one" });
+    const material = await db.$queryRaw<Array<{ id: string }>>(Prisma.sql`select id from public.materials where id = ${params.data.materialId}::uuid`);
+    if (!material[0]) return reply.code(404).send({ error: "Material not found" });
+    await db.$executeRaw(Prisma.sql`
+      insert into public.stock_reorder_levels (project_id, material_id, min_qty, reorder_qty, updated_by)
+      values (${context.projectId}::uuid, ${params.data.materialId}::uuid, ${parsed.data.min_qty}, ${parsed.data.reorder_qty ?? null}, ${context.userId}::uuid)
+      on conflict (project_id, material_id) do update set min_qty = excluded.min_qty, reorder_qty = excluded.reorder_qty, updated_by = excluded.updated_by, updated_at = now()
+    `);
+    return { material_id: params.data.materialId, min_qty: parsed.data.min_qty, reorder_qty: parsed.data.reorder_qty ?? null };
+  });
+
+  app.delete("/projects/:projectId/stock/reorder-levels/:materialId", async (request, reply) => {
+    const context = await projectContext(request, reply, "stock.edit");
+    if (!context) return;
+    const params = z.object({ projectId: z.uuid(), materialId: z.uuid() }).safeParse(request.params);
+    if (!params.success) return reply.code(400).send({ error: "Invalid material" });
+    const removed = await db.$executeRaw(Prisma.sql`delete from public.stock_reorder_levels where project_id = ${context.projectId}::uuid and material_id = ${params.data.materialId}::uuid`);
+    if (removed === 0) return reply.code(404).send({ error: "No minimum set for this material" });
+    return reply.code(204).send();
   });
 
   app.post("/projects/:projectId/stock/:movement", async (request, reply) => {

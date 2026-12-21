@@ -1,19 +1,20 @@
 import { useState } from "react";
 import { Download, UsersRound } from "lucide-react";
 import { api, type Row } from "../../lib/api";
-import { Empty, ModuleFrame, Notice, Pagination, Panel, Pill, RowsTable, Select, TabBar, day, labelClass, num, rowButton, secondaryButtonClass, text, useAction, useLoader, usePage } from "./modules/components";
+import { Empty, ModuleFrame, Notice, Pagination, Panel, Pill, RowsTable, Select, TabBar, day, labelClass, num, remember, rowButton, secondaryButtonClass, text, useAction, useLoader, usePage } from "./modules/components";
+import { allowedTabs } from "./modules/features";
 import { useRefs } from "./modules/refs";
 import type { ModulePageProps } from "./modules/types";
 
 const statusTabs = ["All", "Draft", "Submitted", "Approved", "Rejected"];
-const views = ["Timesheets", "People on this project"];
-
-export function Workforce({ projectLabel, selectedProjectId, can, onRefresh }: ModulePageProps) {
-  const list = useLoader(() => selectedProjectId ? api.listTimesheets(selectedProjectId) : Promise.resolve([] as Row[]), [selectedProjectId], [] as Row[]);
+export function Workforce({ projectLabel, selectedProjectId, can, onRefresh, onNavigate }: ModulePageProps) {
+  const views = allowedTabs("Workforce", can);
+  const list = useLoader(() => selectedProjectId && can("timesheets.view") ? api.listTimesheets(selectedProjectId) : Promise.resolve([] as Row[]), [selectedProjectId], [] as Row[]);
   const refs = useRefs(selectedProjectId, ["workers", "crews", "trades"]);
   const action = useAction();
   const [tab, setTab] = useState(statusTabs[0]);
-  const [view, setView] = useState(views[0]);
+  const [savedView, setView] = useState(views[0]);
+  const view = views.includes(savedView) ? savedView : views[0];
   const [week, setWeek] = useState("");
   const weeks = [...new Set(list.data.map((row) => String(row.week_start).slice(0, 10)))].sort().reverse();
   const shown = list.data.filter((row) => (tab === "All" || row.status === tab) && (!week || String(row.week_start).slice(0, 10) === week));
@@ -44,7 +45,7 @@ export function Workforce({ projectLabel, selectedProjectId, can, onRefresh }: M
           <div className="ml-auto flex gap-2">
             {can("timesheets.edit") && draftShown.length > 0 && <button type="button" disabled={action.busy} className={secondaryButtonClass} onClick={() => void command(draftShown, "submit")}>Submit all shown ({draftShown.length})</button>}
             {can("timesheets.approve") && submittedShown.length > 0 && <button type="button" disabled={action.busy} className={secondaryButtonClass} onClick={() => { if (window.confirm(`Approve ${submittedShown.length} timesheets?`)) void command(submittedShown, "approve"); }}>Approve all shown ({submittedShown.length})</button>}
-            <a href={`/api/field/projects/${selectedProjectId}/timesheets/export.csv`} className={secondaryButtonClass}><Download size={14} />Export CSV</a>
+            <a href={`/api/field/projects/${selectedProjectId}/timesheets/export.csv`} className={secondaryButtonClass}><Download size={16} />Download for Excel</a>
           </div>
         </div>
         <RowsTable rows={shown} empty={list.loading ? "Loading…" : "No timesheets yet."} expandLabel="Days" title={(row) => `${text(row.worker_name)} · week of ${day(row.week_start)}`}
@@ -65,7 +66,8 @@ export function Workforce({ projectLabel, selectedProjectId, can, onRefresh }: M
             {row.status === "Approved" && can("timesheets.approve") && <button type="button" disabled={action.busy} className={rowButton("slate")} onClick={() => void command([row], "reopen")}>Reopen</button>}
           </>} />
       </Panel>}
-      {view === "People on this project" && <Panel title={`People on this project (${assigned.length})`} icon={UsersRound}>
+      {view === "People on this project" && <Panel title={`People on this project (${assigned.length})`} icon={UsersRound} action={can("project_assignments.create") ? "Add or remove people" : undefined} onAction={() => { remember("tab.setup", "On this project"); remember("setup.assign", "worker"); onNavigate("Company & Project Setup"); }}>
+        <p className="px-4 pt-3 text-sm text-slate-600">Workers who can be put on daily reports and timesheets here. Their logins are separate: Settings → Project team.</p>
         <RowsTable rows={assigned} empty="No workers assigned yet." title={(worker) => worker.label} columns={[
           { label: "Worker", render: (worker) => worker.label },
           { label: "Trade", render: (worker) => { const record = refs.find("workers", worker.value); return record?.trade_id ? refs.label("trades", record.trade_id) : "—"; } },

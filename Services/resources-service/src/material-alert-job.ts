@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import { loadMaterialPlan, materialAlertMessage, notify, pickMaterialAlerts, Prisma, usersWithPermission, type Service } from "@cems/shared";
+import { APPROVAL_OVERDUE, approvalAlertMessages, loadMaterialPlan, materialAlertMessage, notify, pickApprovalAlerts, pickMaterialAlerts, pickReorderAlerts, Prisma, usersWithPermission, type OpenDocument, type Service } from "@cems/shared";
 
 const SYSTEM_USER = "00000000-0000-0000-0000-000000000000";
 
@@ -15,19 +15,60 @@ export async function runMaterialAlerts(service: Pick<Service, "db">) {
     const plan = await loadMaterialPlan(service.db, project.id);
     const sent = await service.db.$queryRaw<Array<{ requirement_id: string; status: string }>>(Prisma.sql`
       select requirement_id, status from public.material_alert_log where project_id = ${project.id}::uuid`);
-    const { alerting, fresh } = pickMaterialAlerts(plan.lines, new Map(sent.map((row) => [row.requirement_id, row.status])));
-    if (fresh.length > 0) {
-      const recipients = [...new Set(await usersWithPermission(service, project.id, "requisitions.create"))];
-      if (recipients.length === 0) continue;
-      const { title, message } = materialAlertMessage(project.name, fresh);
-      await notify(service, SYSTEM_USER, recipients, "material_plan", project.id, title, message);
-      summary.alerted_projects += 1;
-      summary.people_notified += recipients.length;
+    const sentStatus = new Map(sent.map((row) => [row.requirement_id, row.status]));
+    const { alerting, fresh } = pickMaterialAlerts(plan.lines, sentStatus);
+    const reorders = pickReorderAlerts(plan.reorders);
+    if (reorders.cleared.length > 0) {
+      await service.db.$executeRaw(Prisma.sql`
+        update public.stock_reorder_levels set alerted_at = null
+        where project_id = ${project.id}::uuid and material_id = any(${reorders.cleared.map((line) => line.material_id)}::uuid[])`);
     }
-    const ids = alerting.map((line) => line.id);
+    let alerted = false;
+    let orderAlertDelivered = true;
+    if (fresh.length > 0 || reorders.fresh.length > 0) {
+      const recipients = [...new Set(await usersWithPermission(service, project.id, "requisitions.create"))];
+      orderAlertDelivered = recipients.length > 0;
+      if (orderAlertDelivered) {
+        const { title, message } = materialAlertMessage(project.name, fresh, reorders.fresh);
+        if (reorders.fresh.length > 0) {
+          await service.db.$executeRaw(Prisma.sql`
+            update public.stock_reorder_levels set alerted_at = now()
+            where project_id = ${project.id}::uuid and material_id = any(${reorders.fresh.map((line) => line.material_id)}::uuid[])`);
+        }
+        await notify(service, SYSTEM_USER, recipients, "material_plan", project.id, title, message);
+        summary.people_notified += recipients.length;
+        alerted = true;
+      }
+    }
+    const approvals = pickApprovalAlerts(plan.lines, plan.today, sentStatus);
+    if (approvals.fresh.length > 0) {
+      const materialIds = [...new Set(approvals.fresh.map((line) => line.material_id))];
+      const documents = await service.db.$queryRaw<OpenDocument[]>(Prisma.sql`
+        select case when requisition.status = 'Submitted' then 'requisition_submitted' else 'requisition_approved' end as stage,
+          coalesce(requisition.number, 'Request') as number, line.material_id
+        from public.requisition_lines line
+        join public.requisitions requisition on requisition.id = line.requisition_id
+        where line.project_id = ${project.id}::uuid and requisition.status in ('Submitted', 'Approved') and line.material_id = any(${materialIds}::uuid[])
+        union all
+        select 'purchase_order_requested', coalesce(po.po_number, 'Purchase order'), line.material_id
+        from public.purchase_order_lines line
+        join public.purchase_orders po on po.id = line.purchase_order_id
+        where line.project_id = ${project.id}::uuid and po.status = 'Requested' and line.material_id = any(${materialIds}::uuid[])`);
+      for (const alert of approvalAlertMessages(project.name, approvals.fresh, documents)) {
+        const recipients = [...new Set(await usersWithPermission(service, project.id, alert.permission))];
+        if (recipients.length === 0) continue;
+        await notify(service, SYSTEM_USER, recipients, "material_plan", project.id, alert.title, alert.message);
+        summary.people_notified += recipients.length;
+        alerted = true;
+      }
+    }
+    if (alerted) summary.alerted_projects += 1;
+    const keptOrderLines = orderAlertDelivered ? alerting : alerting.filter((line) => !fresh.includes(line));
+    const logged = [...keptOrderLines.map((line) => ({ id: line.id, status: String(line.status) })), ...approvals.stuck.map((line) => ({ id: line.id, status: APPROVAL_OVERDUE }))];
+    const ids = logged.map((line) => line.id);
     await service.db.$executeRaw(Prisma.sql`
       delete from public.material_alert_log where project_id = ${project.id}::uuid and requirement_id <> all(${ids}::uuid[])`);
-    for (const line of alerting) {
+    for (const line of logged) {
       await service.db.$executeRaw(Prisma.sql`
         insert into public.material_alert_log (requirement_id, project_id, status) values (${line.id}::uuid, ${project.id}::uuid, ${line.status})
         on conflict (requirement_id) do update set status = excluded.status, notified_at = now()

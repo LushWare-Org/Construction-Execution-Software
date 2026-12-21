@@ -5,7 +5,7 @@ import helmet from "@fastify/helmet";
 import rateLimit from "@fastify/rate-limit";
 import Fastify, { LogController, type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
-import { createDb, INTERNAL_HEADERS, loadEnv } from "@cems/shared";
+import { createDb, INTERNAL_HEADERS, loadEnv, Prisma } from "@cems/shared";
 import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, hashPassword, needsRehash, verifyPassword } from "./passwords.js";
 import { createTokenService, hashToken, newRefreshToken } from "./tokens.js";
 
@@ -294,8 +294,22 @@ const companyUserCreateSchema = z.object({
   password: z.string().min(MIN_PASSWORD_LENGTH).max(MAX_PASSWORD_LENGTH),
   role_key: z.string().trim().min(1).max(100).default("member"),
   project_id: z.uuid().optional(),
-  project_role_key: z.string().trim().min(1).max(100).optional()
+  project_role_key: z.string().trim().min(1).max(100).optional(),
+  worker_id: z.uuid().optional()
 }).refine((value) => !value.project_id || value.project_role_key, "Choose a job role for the project");
+const personLinkSchema = z.object({ worker_id: z.uuid().nullable() });
+
+type Person = { worker_id: string; employee_no: string; name: string };
+async function peopleOf(userIds: string[]) {
+  if (userIds.length === 0) return new Map<string, Person>();
+  const rows = await db.$queryRaw<Array<Person & { user_id: string }>>(Prisma.sql`
+    select id as worker_id, employee_no, name, user_id from public.company_workers where user_id in (${Prisma.join(userIds.map((id) => Prisma.sql`${id}::uuid`))})`);
+  return new Map(rows.map(({ user_id, ...person }) => [user_id, person]));
+}
+async function withPerson<T extends { id: string }>(users: T[]) {
+  const people = await peopleOf(users.map((user) => user.id));
+  return users.map((user) => ({ ...user, person: people.get(user.id) ?? null }));
+}
 const companyUserInclude = {
   user_roles: { include: { role: { select: { id: true, key: true, name: true, scope: true } } } },
   memberships: { orderBy: { created_at: "asc" }, select: { project_id: true, project: { select: { name: true } }, role_ref: { select: { key: true, name: true } } } }
@@ -354,13 +368,179 @@ app.get("/admin/roles", async (request, reply) => {
   });
 });
 
+const permissionKey = z.string().regex(/^[a-z][a-z0-9_]*\.(view|create|edit|delete|approve|admin)$/);
+const jobIdParamsSchema = z.object({ id: z.string().uuid() });
+const jobPermissionsSchema = z.object({ permissions: z.array(permissionKey).max(500) });
+const jobNameSchema = z.object({ name: z.string().trim().min(2).max(80) });
+
+async function projectJob(id: string) {
+  return db.role.findFirst({ where: { id, scope: "project" }, select: { id: true, key: true, name: true, system: true } });
+}
+
+async function logJobChange(tx: Prisma.TransactionClient, input: { roleId: string | null; roleName: string; change: string; added?: string[]; removed?: string[]; note?: string; actorId: string }) {
+  await tx.$executeRaw(Prisma.sql`
+    insert into public.role_changes (role_id, role_name, change, added, removed, note, actor_id)
+    values (${input.roleId}::uuid, ${input.roleName}, ${input.change}, ${input.added ?? []}::text[], ${input.removed ?? []}::text[], ${input.note ?? ""}, ${input.actorId}::uuid)`);
+}
+
+app.get("/admin/jobs", async (request, reply) => {
+  if (!await requireCompanyAdmin(request, reply)) return;
+  const [roles, counts, defaults] = await Promise.all([
+    db.role.findMany({ where: { scope: "project" }, orderBy: { name: "asc" }, select: { id: true, key: true, name: true, system: true, permissions: { select: { permission: true } } } }),
+    db.$queryRaw<Array<{ role_id: string; people: number; projects: number }>>(Prisma.sql`
+      select role_id, count(distinct user_id)::int as people, count(distinct project_id)::int as projects
+      from public.project_memberships where role_id is not null group by role_id`),
+    db.$queryRaw<Array<{ role_id: string; permission: string }>>(Prisma.sql`select role_id, permission from public.role_permission_defaults`)
+  ]);
+  return roles.map((role) => {
+    const permissions = role.permissions.map(({ permission }) => permission).sort();
+    const standard = defaults.filter((row) => row.role_id === role.id).map((row) => row.permission).sort();
+    const count = counts.find((row) => row.role_id === role.id);
+    return {
+      id: role.id, key: role.key, name: role.name, system: role.system, permissions,
+      people: count?.people ?? 0, projects: count?.projects ?? 0,
+      changed: role.system && standard.length > 0 && standard.join(",") !== permissions.join(",")
+    };
+  });
+});
+
+app.get("/admin/jobs/history", async (request, reply) => {
+  if (!await requireCompanyAdmin(request, reply)) return;
+  const query = z.object({ role_id: z.string().uuid().optional() }).safeParse(request.query);
+  if (!query.success) return reply.code(400).send({ error: "Invalid job" });
+  return db.$queryRaw(Prisma.sql`
+    select c.id, c.role_id, c.role_name, c.change, c.added, c.removed, c.note, c.created_at, coalesce(u.full_name, u.email, '') as changed_by
+    from public.role_changes c left join public.users u on u.id = c.actor_id
+    ${query.data.role_id ? Prisma.sql`where c.role_id = ${query.data.role_id}::uuid` : Prisma.empty}
+    order by c.created_at desc limit 200`);
+});
+
+app.put("/admin/jobs/:id/permissions", async (request, reply) => {
+  const admin = await requireCompanyAdmin(request, reply);
+  if (!admin) return;
+  const params = jobIdParamsSchema.safeParse(request.params);
+  const parsed = jobPermissionsSchema.safeParse(request.body);
+  if (!params.success || !parsed.success) return reply.code(400).send({ error: "Invalid permissions" });
+  const job = await projectJob(params.data.id);
+  if (!job) return reply.code(404).send({ error: "Job not found" });
+  const next = [...new Set(parsed.data.permissions)];
+  const current = (await db.rolePermission.findMany({ where: { role_id: job.id }, select: { permission: true } })).map(({ permission }) => permission);
+  const added = next.filter((permission) => !current.includes(permission)).sort();
+  const removed = current.filter((permission) => !next.includes(permission)).sort();
+  if (added.length === 0 && removed.length === 0) return { added, removed };
+  await db.$transaction(async (tx) => {
+    if (removed.length) await tx.rolePermission.deleteMany({ where: { role_id: job.id, permission: { in: removed } } });
+    if (added.length) await tx.rolePermission.createMany({ data: added.map((permission) => ({ role_id: job.id, permission })), skipDuplicates: true });
+    await logJobChange(tx, { roleId: job.id, roleName: job.name, change: "Changed", added, removed, actorId: admin.id });
+  });
+  return { added, removed };
+});
+
+app.post("/admin/jobs/:id/reset", async (request, reply) => {
+  const admin = await requireCompanyAdmin(request, reply);
+  if (!admin) return;
+  const params = jobIdParamsSchema.safeParse(request.params);
+  if (!params.success) return reply.code(400).send({ error: "Invalid job" });
+  const job = await projectJob(params.data.id);
+  if (!job) return reply.code(404).send({ error: "Job not found" });
+  if (!job.system) return reply.code(400).send({ error: "Only standard jobs can be reset. A copied job has no standard settings." });
+  const standard = (await db.$queryRaw<Array<{ permission: string }>>(Prisma.sql`select permission from public.role_permission_defaults where role_id = ${job.id}::uuid`)).map(({ permission }) => permission);
+  if (standard.length === 0) return reply.code(400).send({ error: "No standard settings are stored for this job." });
+  const current = (await db.rolePermission.findMany({ where: { role_id: job.id }, select: { permission: true } })).map(({ permission }) => permission);
+  const added = standard.filter((permission) => !current.includes(permission)).sort();
+  const removed = current.filter((permission) => !standard.includes(permission)).sort();
+  await db.$transaction(async (tx) => {
+    await tx.rolePermission.deleteMany({ where: { role_id: job.id } });
+    await tx.rolePermission.createMany({ data: standard.map((permission) => ({ role_id: job.id, permission })) });
+    await logJobChange(tx, { roleId: job.id, roleName: job.name, change: "Reset", added, removed, actorId: admin.id });
+  });
+  return { added, removed };
+});
+
+app.post("/admin/jobs/:id/copy", async (request, reply) => {
+  const admin = await requireCompanyAdmin(request, reply);
+  if (!admin) return;
+  const params = jobIdParamsSchema.safeParse(request.params);
+  const parsed = jobNameSchema.safeParse(request.body);
+  if (!params.success || !parsed.success) return reply.code(400).send({ error: "Give the new job a name (2 to 80 letters)." });
+  const job = await projectJob(params.data.id);
+  if (!job) return reply.code(404).send({ error: "Job not found" });
+  if (await db.role.findFirst({ where: { scope: "project", name: { equals: parsed.data.name, mode: "insensitive" } }, select: { id: true } })) {
+    return reply.code(409).send({ error: "A job with this name already exists." });
+  }
+  const permissions = (await db.rolePermission.findMany({ where: { role_id: job.id }, select: { permission: true } })).map(({ permission }) => permission);
+  const created = await db.$transaction(async (tx) => {
+    const role = await tx.role.create({ data: { key: `job_${randomUUID().replaceAll("-", "").slice(0, 12)}`, name: parsed.data.name, scope: "project", system: false }, select: { id: true, key: true, name: true } });
+    if (permissions.length) await tx.rolePermission.createMany({ data: permissions.map((permission) => ({ role_id: role.id, permission })) });
+    await logJobChange(tx, { roleId: role.id, roleName: role.name, change: "Copied", added: permissions.sort(), note: `Copied from ${job.name}`, actorId: admin.id });
+    return role;
+  });
+  return reply.code(201).send(created);
+});
+
+app.patch("/admin/jobs/:id", async (request, reply) => {
+  const admin = await requireCompanyAdmin(request, reply);
+  if (!admin) return;
+  const params = jobIdParamsSchema.safeParse(request.params);
+  const parsed = jobNameSchema.safeParse(request.body);
+  if (!params.success || !parsed.success) return reply.code(400).send({ error: "Give the job a name (2 to 80 letters)." });
+  const job = await projectJob(params.data.id);
+  if (!job) return reply.code(404).send({ error: "Job not found" });
+  if (job.system) return reply.code(400).send({ error: "Standard jobs keep their names. Copy the job to make one with a new name." });
+  if (await db.role.findFirst({ where: { scope: "project", id: { not: job.id }, name: { equals: parsed.data.name, mode: "insensitive" } }, select: { id: true } })) {
+    return reply.code(409).send({ error: "A job with this name already exists." });
+  }
+  await db.$transaction(async (tx) => {
+    await tx.role.update({ where: { id: job.id }, data: { name: parsed.data.name } });
+    await logJobChange(tx, { roleId: job.id, roleName: parsed.data.name, change: "Renamed", note: `Was ${job.name}`, actorId: admin.id });
+  });
+  return { id: job.id, name: parsed.data.name };
+});
+
+app.delete("/admin/jobs/:id", async (request, reply) => {
+  const admin = await requireCompanyAdmin(request, reply);
+  if (!admin) return;
+  const params = jobIdParamsSchema.safeParse(request.params);
+  if (!params.success) return reply.code(400).send({ error: "Invalid job" });
+  const job = await projectJob(params.data.id);
+  if (!job) return reply.code(404).send({ error: "Job not found" });
+  if (job.system) return reply.code(400).send({ error: "Standard jobs cannot be deleted." });
+  const inUse = await db.projectMembership.count({ where: { role_id: job.id } });
+  if (inUse > 0) return reply.code(409).send({ error: `${inUse} ${inUse === 1 ? "person has" : "people have"} this job. Give them another job first.` });
+  await db.$transaction(async (tx) => {
+    await logJobChange(tx, { roleId: null, roleName: job.name, change: "Deleted", actorId: admin.id });
+    await tx.role.delete({ where: { id: job.id } });
+  });
+  return reply.code(204).send();
+});
+
 app.get("/admin/users", async (request, reply) => {
   if (!await requireCompanyAdmin(request, reply)) return;
   const users = await db.user.findMany({
     orderBy: [{ full_name: "asc" }, { email: "asc" }],
     include: companyUserInclude
   });
-  return users.map(publicCompanyUser);
+  return withPerson(users.map(publicCompanyUser));
+});
+
+app.put("/admin/users/:id/person", async (request, reply) => {
+  if (!await requireCompanyAdmin(request, reply)) return;
+  const params = userIdParamsSchema.safeParse(request.params);
+  const parsed = personLinkSchema.safeParse(request.body);
+  if (!params.success || !parsed.success) return reply.code(400).send({ error: "Invalid person" });
+  const user = await db.user.findUnique({ where: { id: params.data.id }, select: { id: true } });
+  if (!user) return reply.code(404).send({ error: "Login not found" });
+  if (parsed.data.worker_id) {
+    const taken = await db.$queryRaw<Array<{ user_id: string | null }>>(Prisma.sql`select user_id from public.company_workers where id = ${parsed.data.worker_id}::uuid`);
+    if (!taken[0]) return reply.code(404).send({ error: "Person not found" });
+    if (taken[0].user_id && taken[0].user_id !== params.data.id) return reply.code(409).send({ error: "This person already has another login" });
+  }
+  await db.$transaction([
+    db.$executeRaw(Prisma.sql`update public.company_workers set user_id = null where user_id = ${params.data.id}::uuid`),
+    ...(parsed.data.worker_id ? [db.$executeRaw(Prisma.sql`update public.company_workers set user_id = ${params.data.id}::uuid where id = ${parsed.data.worker_id}::uuid`)] : [])
+  ]);
+  const [result] = await withPerson([publicCompanyUser(await db.user.findUniqueOrThrow({ where: { id: params.data.id }, include: companyUserInclude }))]);
+  return result;
 });
 
 app.post("/admin/users", async (request, reply) => {
@@ -383,6 +563,11 @@ app.post("/admin/users", async (request, reply) => {
     const project = await db.project.findUnique({ where: { id: parsed.data.project_id }, select: { id: true } });
     if (!project) return reply.code(400).send({ error: "Project not found" });
   }
+  if (parsed.data.worker_id) {
+    const person = await db.$queryRaw<Array<{ user_id: string | null }>>(Prisma.sql`select user_id from public.company_workers where id = ${parsed.data.worker_id}::uuid`);
+    if (!person[0]) return reply.code(400).send({ error: "Person not found" });
+    if (person[0].user_id) return reply.code(409).send({ error: "This person already has a login" });
+  }
 
   const passwordHash = await hashPassword(parsed.data.password);
   const user = await db.$transaction(async (tx) => {
@@ -399,12 +584,14 @@ app.post("/admin/users", async (request, reply) => {
       const legacy = projectRole.key === "project_manager" ? "manager" : projectRole.key === "viewer" ? "viewer" : "contributor";
       await tx.projectMembership.create({ data: { project_id: parsed.data.project_id, user_id: created.id, role: legacy, role_id: projectRole.id } });
     }
+    if (parsed.data.worker_id) await tx.$executeRaw(Prisma.sql`update public.company_workers set user_id = ${created.id}::uuid where id = ${parsed.data.worker_id}::uuid`);
     return tx.user.findUniqueOrThrow({
       where: { id: created.id },
       include: companyUserInclude
     });
   });
-  return reply.code(201).send(publicCompanyUser(user));
+  const [result] = await withPerson([publicCompanyUser(user)]);
+  return reply.code(201).send(result);
 });
 
 app.patch("/admin/users/:id", async (request, reply) => {
@@ -450,7 +637,8 @@ app.patch("/admin/users/:id", async (request, reply) => {
   if (parsed.data.is_active === false) {
     await db.refreshToken.updateMany({ where: { user_id: params.data.id, revoked_at: null }, data: { revoked_at: new Date() } });
   }
-  return publicCompanyUser(user);
+  const [result] = await withPerson([publicCompanyUser(user)]);
+  return result;
 });
 
 app.post("/admin/users/:id/reset-password", async (request, reply) => {

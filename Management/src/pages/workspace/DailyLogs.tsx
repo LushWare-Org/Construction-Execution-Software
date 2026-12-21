@@ -103,7 +103,7 @@ export function DailyLogs({ projectLabel, selectedProjectId, orders, can, user, 
     const assigned = new Set(refs.options("workers", true).map((option) => option.value));
     const present = new Set(lines.labour.map((line) => line.worker_id));
     const ids = crewMembers.data.filter((member) => member.crew_id === crewId).map((member) => member.worker_id);
-    if (ids.length === 0) { action.setNotice(`${refs.label("crews", crewId)} has no members yet. Add them in Company & Project Setup → Crews → Members.`); return; }
+    if (ids.length === 0) { action.setNotice(`${refs.label("crews", crewId)} has no members yet. Add them in Company lists → Crews → Members.`); return; }
     const toAdd = ids.filter((id) => assigned.has(id) && !present.has(id));
     const notOnProject = ids.filter((id) => !assigned.has(id)).length;
     if (toAdd.length > 0) changeLines({ labour: [...lines.labour, ...toAdd.map((id) => ({ worker_id: id, trade_id: (refs.find("workers", id)?.trade_id as string | null | undefined) ?? null, cost_code_id: defaultCode, regular_hours: 8, ot_hours: 0, notes: null }))] });
