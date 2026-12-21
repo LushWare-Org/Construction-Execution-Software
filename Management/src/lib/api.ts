@@ -536,7 +536,7 @@ export interface CompanyUser {
   created_at: string;
   updated_at: string;
   company_roles: Array<{ id: string; key: string; name: string }>;
-  projects: Array<{ project_id: string; project_name: string; role_key: string | null; role_name: string | null }>;
+  projects: Array<{ membership_id: string; project_id: string; project_name: string; role_key: string | null; role_name: string | null }>;
   person: { worker_id: string; employee_no: string; name: string } | null;
 }
 

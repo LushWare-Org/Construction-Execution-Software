@@ -57,6 +57,7 @@ export function Sidebar({
   session,
   can,
   hasAccess,
+  ready,
   roleName,
   summary,
   onSelectModule,
@@ -72,6 +73,7 @@ export function Sidebar({
   session: AuthUser | null;
   can: Can;
   hasAccess: boolean;
+  ready: boolean;
   roleName: string | null;
   summary: ProjectSummary | null;
   onSelectModule: (module: ModuleName) => void;
@@ -128,7 +130,8 @@ export function Sidebar({
       </div>
 
       <nav aria-label="Main menu" className={`min-h-0 flex-1 flex-col overflow-y-auto py-2 [scrollbar-color:rgba(255,255,255,.2)_transparent] [scrollbar-width:thin] ${collapsed ? "hidden px-2 md:flex" : "flex px-2.5"}`}>
-        {groups.map((group, index) => (
+        {!ready && <div aria-busy="true" aria-label="Loading menu" className="grid gap-1.5 px-1 py-1">{[0, 1, 2, 3, 4, 5].map((item) => <span key={item} className="h-6 animate-pulse rounded-md bg-white/10" />)}</div>}
+        {ready && groups.map((group, index) => (
           <div key={group.name} className="grid gap-px">
             {index > 0 && (collapsed
               ? <span aria-hidden className="my-1 hidden border-t border-white/10 md:block" />
@@ -137,7 +140,7 @@ export function Sidebar({
           </div>
         ))}
         <div className="mt-2 grid gap-px border-t border-white/10 pt-2">
-          {showSetup && navButton(setupItem)}
+          {ready && showSetup && navButton(setupItem)}
           <button type="button" onClick={() => onSelectModule("Settings")} title={collapsed ? "Settings" : undefined} className={itemClass(activeModule === "Settings", collapsed)}><Settings size={16} className="shrink-0" /><span className={labelClass(collapsed)}>Settings</span></button>
           <button type="button" onClick={() => onSelectModule("Help & Support")} title={collapsed ? "Help" : undefined} className={itemClass(activeModule === "Help & Support", collapsed)}><HelpCircle size={16} className="shrink-0" /><span className={labelClass(collapsed)}>Help</span></button>
           <button type="button" onClick={onSignOut} title={`${session?.email ?? ""}${roleName ? ` · ${roleName}` : ""} · Sign out`} className={itemClass(false, collapsed)}><LogOut size={16} className="shrink-0" /><span className={`min-w-0 flex-1 truncate ${labelClass(collapsed)}`}>Sign out</span></button>

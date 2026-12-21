@@ -89,7 +89,7 @@ export const featureCatalog: FeaturePage[] = [
     tab("Project configuration", ["projects.view"], [], { label: "Project details", show: "project_details.view" }),
     tab("Project team", [], [part("project_memberships", "Who can log in, and their job", ["view", "create", "edit", "delete"])]),
     tab("Company", [], [], { label: "Company details", note: "Company admins only." }),
-    tab("Users", [], [], { label: "Logins", note: "Company admins only." }),
+    tab("Users", [], [], { label: "Company logins", note: "Company admins only." }),
     tab("Jobs", [], [], { label: "Jobs & permissions", note: "Company admins only." }),
     tab("Work sequences", ["projects.view"], [], { label: "Work templates", show: "work_templates.view", note: "Only company admins change them." }),
     tab("Roles & permissions", ["projects.view"], [], { label: "Who does what", show: "job_guide.view" })

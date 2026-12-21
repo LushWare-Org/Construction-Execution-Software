@@ -48,7 +48,7 @@ export function Settings({ projectLabel, projects, selectedProjectId, settingsTa
     { key: "Project team", label: "Project team", icon: UsersRound, show: Boolean(selectedProjectId) && canManage },
     { key: "Roles & permissions", label: "Who does what", icon: ShieldCheck, show: tabOn("Roles & permissions") },
     { key: "Company", label: "Company details", icon: Building2, show: canManageCompany },
-    { key: "Users", label: "Logins", icon: KeyRound, show: canManageCompany },
+    { key: "Users", label: "Company logins", icon: KeyRound, show: canManageCompany },
     { key: "Jobs", label: "Jobs & permissions", icon: ListChecks, show: canManageCompany },
     { key: "Work sequences", label: "Work templates", icon: ListOrdered, show: tabOn("Work sequences") }
   ];
@@ -141,7 +141,16 @@ export function Settings({ projectLabel, projects, selectedProjectId, settingsTa
             }, success)}
             onResetPassword={(id, password) => run(async () => {
               await api.resetCompanyUserPassword(id, password);
-            }, "Password changed. Their other devices have been signed out.")} />}
+            }, "Password changed. Their other devices have been signed out.")}
+            onSaveProjects={(target, changes) => run(async () => {
+              for (const change of changes) {
+                if (!change.role_key) { if (change.membership_id) await api.deleteProjectMembership(change.project_id, change.membership_id); }
+                else if (change.membership_id) await api.updateProjectMembership(change.project_id, change.membership_id, change.role_key);
+                else await api.addProjectMembership(change.project_id, { user_id: target.id, role_key: change.role_key });
+              }
+              setCompanyUsers(await api.listCompanyUsers());
+              if (changes.some((change) => change.project_id === selectedProjectId)) setMemberships(await api.listProjectMemberships(selectedProjectId));
+            }, `Projects saved for ${target.full_name || target.email}.`)} />}
           {tab === "Project team" && needsProject(<UsersTab projectId={selectedProjectId} memberships={memberships} roles={jobRoles} currentEmail={user?.email}
             onAdd={(email, role) => run(async () => {
               const created = await api.addProjectMembership(selectedProjectId, { email, role_key: role });
@@ -246,7 +255,9 @@ function ProfileTab({ user, projectLabel, projectRole, onChangePassword }: {
 
 const userStatus = (user: CompanyUser) => !user.is_active ? "Cannot sign in" : user.locked_until && new Date(user.locked_until) > new Date() ? "Locked" : "Active";
 
-function CompanyUsersTab({ users, roles, projects, jobRoles, defaultProjectId, currentEmail, onLoad, onCreate, onUpdate, onResetPassword }: {
+type ProjectChange = { project_id: string; membership_id?: string; role_key: string | null };
+
+function CompanyUsersTab({ users, roles, projects, jobRoles, defaultProjectId, currentEmail, onLoad, onCreate, onUpdate, onResetPassword, onSaveProjects }: {
   users: CompanyUser[];
   currentEmail?: string;
   roles: CompanyRole[];
@@ -257,6 +268,7 @@ function CompanyUsersTab({ users, roles, projects, jobRoles, defaultProjectId, c
   onCreate: (input: NewLogin) => Promise<boolean>;
   onUpdate: (id: string, input: { full_name?: string; is_active?: boolean; role_key?: string }, success: string) => Promise<boolean>;
   onResetPassword: (id: string, password: string) => Promise<boolean>;
+  onSaveProjects: (user: CompanyUser, changes: ProjectChange[]) => Promise<boolean>;
 }) {
   const [preset] = useState(() => takeRemembered("logins.newFor"));
   const [creating, setCreating] = useState(Boolean(preset));
@@ -278,7 +290,7 @@ function CompanyUsersTab({ users, roles, projects, jobRoles, defaultProjectId, c
 
   if (creating) return <div className="p-4"><CreateUserDialog roles={roles} projects={projects} jobRoles={jobRoles} defaultProjectId={defaultProjectId} people={free} presetPerson={preset ?? ""} onClose={() => setCreating(false)} onCreate={async (input) => { const ok = await onCreate(input); if (ok) setCreating(false); return ok; }} /></div>;
   if (linking) return <div className="p-4"><LinkPeopleDialog users={linking} people={free} allPeople={people.data} onClose={() => setLinking(null)} onChanged={() => { void onLoad(); void people.reload(); }} /></div>;
-  if (editing) return <div className="p-4"><EditUserDialog user={editing} roles={roles} self={isMe(editing.email)} onClose={() => setEditing(null)} onUpdate={onUpdate} onResetPassword={onResetPassword} /></div>;
+  if (editing) return <div className="p-4"><EditUserDialog user={editing} roles={roles} projects={projects} jobRoles={jobRoles} self={isMe(editing.email)} onClose={() => setEditing(null)} onUpdate={onUpdate} onResetPassword={onResetPassword} onSaveProjects={onSaveProjects} /></div>;
 
   return <>
     <div className="grid gap-3 p-4">
@@ -416,9 +428,12 @@ function LinkPeopleDialog({ users, people, allPeople, onClose, onChanged }: { us
   </Dialog>;
 }
 
-function EditUserDialog({ user, roles, self, onClose, onUpdate, onResetPassword }: {
+function EditUserDialog({ user, roles, projects, jobRoles, self, onClose, onUpdate, onResetPassword, onSaveProjects }: {
   user: CompanyUser;
   roles: CompanyRole[];
+  projects: ModulePageProps["projects"];
+  jobRoles: JobRole[];
+  onSaveProjects: (user: CompanyUser, changes: ProjectChange[]) => Promise<boolean>;
   self: boolean;
   onClose: () => void;
   onUpdate: (id: string, input: { full_name?: string; is_active?: boolean; role_key?: string }, success: string) => Promise<boolean>;
@@ -431,6 +446,11 @@ function EditUserDialog({ user, roles, self, onClose, onUpdate, onResetPassword 
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const startJobs = Object.fromEntries(user.projects.map((item) => [item.project_id, item.role_key ?? ""]));
+  const [jobs, setJobs] = useState<Record<string, string>>(startJobs);
+  const jobOptions = (jobRoles.length ? jobRoles : Object.keys(jobDuties).filter((key) => key !== "company_admin").map((key) => ({ id: key, key, name: key.replaceAll("_", " ") })))
+    .map((role) => ({ value: role.key, label: role.name }));
+  const isAdmin = roleKey === "company_admin";
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (password && password.length < 10) { setError("The new password must be at least 10 characters."); return; }
@@ -442,6 +462,12 @@ function EditUserDialog({ user, roles, self, onClose, onUpdate, onResetPassword 
     let ok = true;
     if (Object.keys(changes).length) ok = await onUpdate(user.id, changes, `${user.full_name || user.email} saved.`);
     if (ok && password) ok = await onResetPassword(user.id, password);
+    const projectChanges: ProjectChange[] = projects.filter((project) => (jobs[project.id] ?? "") !== (startJobs[project.id] ?? "")).map((project) => ({
+      project_id: project.id,
+      membership_id: user.projects.find((item) => item.project_id === project.id)?.membership_id,
+      role_key: jobs[project.id] || null
+    }));
+    if (ok && projectChanges.length) ok = await onSaveProjects(user, projectChanges);
     setBusy(false);
     if (ok) onClose();
   }
@@ -453,6 +479,15 @@ function EditUserDialog({ user, roles, self, onClose, onUpdate, onResetPassword 
       <label className={labelClass}>Email address<input value={user.email} disabled className={inputClass} /></label>
       <label className={labelClass}>Can they sign in?<Select value={active ? "active" : "inactive"} disabled={self} onChange={(value) => setActive(value === "active")} options={[{ value: "active", label: "Yes" }, { value: "inactive", label: "No — stop this login" }]} /></label>
     </div> },
+    { label: "Projects", hint: isAdmin ? undefined : "Pick a job to put them on a project. Pick \"Not on this project\" to take them off.", content: isAdmin
+      ? <Hint>A company admin sees and manages every project, so there is nothing to choose here.</Hint>
+      : <div className="grid gap-2">{projects.length === 0 ? <Empty>No projects yet.</Empty> : projects.map((project) => {
+        const on = Boolean(jobs[project.id]);
+        return <div key={project.id} className={`grid items-center gap-2 rounded-xl border px-3 py-2 sm:grid-cols-[minmax(0,1fr)_16rem] ${on ? "border-[#173b63]/25 bg-[#173b63]/[0.03]" : "border-slate-200"}`}>
+          <span className="text-sm"><strong className="text-slate-900">{project.name}</strong>{project.status && project.status !== "active" && <small className="ml-2 text-xs capitalize text-slate-500">{project.status}</small>}</span>
+          <Select value={jobs[project.id] ?? ""} onChange={(value) => setJobs((current) => ({ ...current, [project.id]: value }))} options={[{ value: "", label: "Not on this project" }, ...jobOptions]} />
+        </div>;
+      })}</div> },
     { label: "Company role and password", content: <div className="grid gap-4 sm:grid-cols-2">
       <label className={labelClass}>Company role<Select value={roleKey} disabled={self} onChange={setRoleKey} options={[{ value: "member", label: "Member" }, ...roles.map((role) => ({ value: role.key, label: role.name }))]} />
         <span className="font-normal text-slate-600">A company admin sees and manages every project. A member sees only the projects they are put on.</span></label>
@@ -516,7 +551,7 @@ function AddMemberDialog({ people, roles, onClose, onAdd }: { people: Array<{ id
   return <Dialog inline title="Add a person to this project" onClose={onClose} onSubmit={submit} submitLabel="Add to project" busy={busy}>
     <div className="grid gap-4">
       <label className={labelClass}><span>Who?<Req /></span><input type="email" required list="project-people" placeholder="Type their name or email" value={email} onChange={(event) => setEmail(event.target.value)} className={inputClass} /><datalist id="project-people">{people.map((person) => <option key={person.id} value={person.email}>{person.full_name || person.email}</option>)}</datalist>
-        <span className="font-normal text-slate-600">They need a login first. Company admins make logins under "Logins".</span></label>
+        <span className="font-normal text-slate-600">They need a login first. Company admins make logins under "Company logins".</span></label>
       <label className={labelClass}>Their job on this project<Select value={role} onChange={setRole} options={roles.map((item) => ({ value: item.key, label: item.name }))} /></label>
       {duties && <p className="rounded-xl bg-slate-50 p-3 text-sm text-slate-700"><strong>Does:</strong> {duties.does}<br /><strong>Approves:</strong> {duties.approves}</p>}
     </div>

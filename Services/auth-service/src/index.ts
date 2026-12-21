@@ -312,7 +312,7 @@ async function withPerson<T extends { id: string }>(users: T[]) {
 }
 const companyUserInclude = {
   user_roles: { include: { role: { select: { id: true, key: true, name: true, scope: true } } } },
-  memberships: { orderBy: { created_at: "asc" }, select: { project_id: true, project: { select: { name: true } }, role_ref: { select: { key: true, name: true } } } }
+  memberships: { orderBy: { created_at: "asc" }, select: { id: true, project_id: true, project: { select: { name: true } }, role_ref: { select: { key: true, name: true } } } }
 } as const;
 const companyUserUpdateSchema = z.object({
   full_name: z.string().trim().max(200).optional(),
@@ -336,7 +336,7 @@ function publicCompanyUser(user: {
   created_at: Date;
   updated_at: Date;
   user_roles: Array<{ role: { id: string; key: string; name: string; scope: string } }>;
-  memberships: Array<{ project_id: string; project: { name: string }; role_ref: { key: string; name: string } | null }>;
+  memberships: Array<{ id: string; project_id: string; project: { name: string }; role_ref: { key: string; name: string } | null }>;
 }) {
   return {
     id: user.id,
@@ -351,6 +351,7 @@ function publicCompanyUser(user: {
     updated_at: user.updated_at,
     company_roles: user.user_roles.filter(({ role }) => role.scope === "company").map(({ role }) => ({ id: role.id, key: role.key, name: role.name })),
     projects: user.memberships.map((membership) => ({
+      membership_id: membership.id,
       project_id: membership.project_id,
       project_name: membership.project.name,
       role_key: membership.role_ref?.key ?? null,

@@ -88,7 +88,7 @@ export const guides: Guide[] = [
     "Press \"Check the rows\". Fix any red rows in Excel, then press Add."
   ] },
   { title: "Add a person to the project", module: "Settings", roles: ["project_manager", "company_admin"], memory: [["tab.settings", "Project team"]], steps: [
-    "A company admin first makes their login in Settings → Logins.",
+    "A company admin first makes their login in Settings → Company logins.",
     "Then open Settings → Project team, press \"Add a person\" and choose their job."
   ] },
   { title: "Book an inspection", module: "Quality & Inspections", roles: ["qa_qc", "site_engineer"], memory: [["new.inspections", "1"]], needs: "inspections.create", steps: [
