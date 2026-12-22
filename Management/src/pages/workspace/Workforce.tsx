@@ -32,6 +32,7 @@ export function Workforce({ projectLabel, selectedProjectId, can, onRefresh, onN
   const submittedShown = shown.filter((row) => row.status === "Submitted");
   const draftShown = shown.filter((row) => row.status === "Draft" || row.status === "Rejected");
   const assigned = refs.options("workers", true);
+  const tradeOf = (workerId: unknown) => { const tradeId = refs.find("workers", workerId)?.trade_id; if (!tradeId) return ""; const trade = refs.find("trades", tradeId); return trade ? String(trade.name) : ""; };
 
   return <ModuleFrame title="Labour & timesheets" description="Weekly timesheets built from approved daily reports." projectLabel={projectLabel}>
     <Notice error={action.error ?? list.error} notice={action.notice} onClose={action.clear} />
@@ -50,8 +51,10 @@ export function Workforce({ projectLabel, selectedProjectId, can, onRefresh, onN
         </div>
         <RowsTable rows={shown} empty={list.loading ? "Loading…" : "No timesheets yet."} expandLabel="Days" title={(row) => `${text(row.worker_name)} · week of ${day(row.week_start)}`}
           expand={(row) => <TimesheetLines projectId={selectedProjectId} id={String(row.id)} />}
+          tabs={(row) => [{ label: "Who this is", content: <WorkerCard worker={refs.find("workers", row.worker_id)} trade={tradeOf(row.worker_id)} /> }]}
           columns={[
             { label: "Worker", render: (row) => <><strong className="text-slate-800">{text(row.worker_name)}</strong> <small className="text-slate-500">{text(row.employee_no, "")}</small></> },
+            { label: "Team", render: (row) => row.teams ? text(row.teams) : <span className="text-slate-400">Not in a team</span> },
             { label: "Week", render: (row) => day(row.week_start) },
             { label: "Normal", right: true, render: (row) => `${num(row.regular_hours)} h` },
             { label: "Overtime", right: true, render: (row) => `${num(row.ot_hours)} h` },
@@ -68,14 +71,37 @@ export function Workforce({ projectLabel, selectedProjectId, can, onRefresh, onN
       </Panel>}
       {view === "People on this project" && <Panel title={`People on this project (${assigned.length})`} icon={UsersRound} action={can("project_assignments.create") ? "Add or remove people" : undefined} onAction={() => { remember("tab.setup", "On this project"); remember("setup.assign", "worker"); onNavigate("Company & Project Setup"); }}>
         <p className="px-4 pt-3 text-sm text-slate-600">Workers who can be put on daily reports and timesheets here. Their logins are separate: Settings → Project team.</p>
-        <RowsTable rows={assigned} empty="No workers assigned yet." title={(worker) => worker.label} columns={[
-          { label: "Worker", render: (worker) => worker.label },
+        <RowsTable rows={assigned} empty="No workers assigned yet." title={(worker) => text(refs.find("workers", worker.value)?.name, worker.label)}
+          tabs={(worker) => [{ label: "Who this is", content: <WorkerCard worker={refs.find("workers", worker.value)} trade={tradeOf(worker.value)} /> }]} columns={[
+          { label: "Worker", render: (worker) => { const record = refs.find("workers", worker.value); return <><strong className="text-slate-800">{text(record?.name)}</strong> <small className="text-slate-500">{text(record?.employee_no, "")}</small></>; } },
+          { label: "Team", render: (worker) => { const teams = refs.find("workers", worker.value)?.teams; return teams ? text(teams) : <span className="text-slate-400">Not in a team</span>; } },
           { label: "Trade", render: (worker) => { const record = refs.find("workers", worker.value); return record?.trade_id ? refs.label("trades", record.trade_id) : "—"; } },
           { label: "Employment", render: (worker) => text(refs.find("workers", worker.value)?.employment_type) }
         ]} />
       </Panel>}
     </>}
   </ModuleFrame>;
+}
+
+type CrewLink = { code: string; name: string; trade: string | null; role: string | null };
+
+function WorkerCard({ worker, trade }: { worker: Record<string, unknown> | undefined; trade: string }) {
+  if (!worker) return <p className="text-sm text-slate-500">This person is not in Company lists → People.</p>;
+  const crews = Array.isArray(worker.crews) ? worker.crews as CrewLink[] : [];
+  return <div className="grid gap-4 sm:grid-cols-2">
+    <dl className="grid gap-3 text-sm">
+      <div><dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Own trade</dt><dd className="mt-0.5 font-semibold text-slate-900">{trade || "Not set"}</dd></div>
+      <div><dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Employment</dt><dd className="mt-0.5 text-slate-800">{text(worker.employment_type)}</dd></div>
+    </dl>
+    <div className="grid content-start gap-2 text-sm">
+      <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Team</p>
+      {crews.length === 0 ? <p className="text-slate-500">Not in a team</p> : crews.map((crew) => <div key={crew.code} className="rounded-lg border border-slate-200 px-3 py-2">
+        <p className="font-semibold text-slate-900">{crew.name} <small className="font-normal text-slate-500">{crew.code}</small></p>
+        <p className="text-slate-700">Team trade: <strong>{crew.trade ?? "Not set"}</strong>{crew.role && crew.role !== "Member" ? ` · ${crew.role}` : ""}</p>
+        {crew.trade && trade && !trade.toLowerCase().includes(crew.trade.toLowerCase()) && <p className="text-xs text-slate-500">Works as {trade} in this {crew.trade.toLowerCase()} team</p>}
+      </div>)}
+    </div>
+  </div>;
 }
 
 function TimesheetLines({ projectId, id }: { projectId: string; id: string }) {

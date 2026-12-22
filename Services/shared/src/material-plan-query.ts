@@ -17,6 +17,9 @@ export interface MaterialPlanRow extends MaterialPlanLine {
   activity_status: string | null;
   boq_item_id: string | null;
   boq_item_no: string | null;
+  wbs_node_id: string | null;
+  wbs_code: string | null;
+  wbs_name: string | null;
   category: string;
   owner_id: string | null;
   owner_name: string | null;
@@ -89,6 +92,7 @@ export async function loadMaterialPlan(client: Client, projectId: string, today 
         activity.activity_code, activity.title as activity_title, activity.status as activity_status,
         material.code as material_code, material.name as material_name, coalesce(preferred.lead_time_days, material.lead_time_days)::int as lead_time_days,
         preferred.name as supplier_name, unit.code as unit_code, boq.item_no as boq_item_no, material.category,
+        wbs.id::text as wbs_node_id, wbs.code as wbs_code, wbs.name as wbs_name,
         owner.owner_id, owner.owner_name, owner.owner_source
       from public.material_requirements mr
       join public.materials material on material.id = mr.material_id
@@ -97,19 +101,15 @@ export async function loadMaterialPlan(client: Client, projectId: string, today 
       left join public.units unit on unit.id = material.unit_id
       left join public.schedule_activities activity on activity.id = mr.activity_id
       left join public.boq_items boq on boq.id = mr.boq_item_id
+      left join public.wbs_nodes wbs on wbs.id = coalesce(activity.wbs_node_id, boq.wbs_node_id)
       where mr.project_id = ${projectId}::uuid and coalesce(activity.status, '') not in ('Completed', 'Complete', 'Cancelled')`),
     client.$queryRaw<Array<{ material_id: string; qty: number }>>(Prisma.sql`
       select material_id, sum(qty)::float8 as qty from public.stock_balances where project_id = ${projectId}::uuid group by material_id`),
     client.$queryRaw<Array<{ material_id: string; qty: number; arrives: string | null }>>(Prisma.sql`
-      select line.material_id, greatest(line.qty - coalesce(received.qty, 0), 0)::float8 as qty, po.required_date::text as arrives
+      select line.material_id, greatest(balance.expected - balance.kept, 0)::float8 as qty, po.required_date::text as arrives
       from public.purchase_order_lines line
       join public.purchase_orders po on po.id = line.purchase_order_id
-      left join (
-        select receipt_line.purchase_order_line_id, sum(receipt_line.qty_received) as qty
-        from public.goods_receipt_lines receipt_line
-        join public.goods_receipts receipt on receipt.id = receipt_line.receipt_id and receipt.status = 'Posted'
-        group by receipt_line.purchase_order_line_id
-      ) received on received.purchase_order_line_id = line.id
+      join public.purchase_order_line_receipts balance on balance.purchase_order_line_id = line.id
       where line.project_id = ${projectId}::uuid and line.material_id is not null and po.status in ('Ordered', 'In transit')`),
     client.$queryRaw<Array<{ material_id: string; qty: number }>>(Prisma.sql`
       select material_id, sum(qty)::float8 as qty from (

@@ -25,7 +25,7 @@ const compatibilityPermissions: Record<ProjectAccess, readonly PermissionKey[]> 
 
 export const PERMISSION_MODULES = [
   "projects", "project_memberships", "wbs_nodes", "locations", "project_assignments", "wbs_packages", "schedule_activities",
-  "work_orders", "daily_logs", "timesheets", "boq", "material_requirements", "requisitions", "purchase_orders", "goods_receipts",
+  "work_orders", "daily_logs", "timesheets", "boq", "material_requirements", "requisitions", "purchase_orders", "goods_receipts", "supplier_invoices", "supplier_returns",
   "stores", "stock", "subcontracts", "suppliers", "deliveries", "crews", "attendance", "equipment", "service_records",
   "cost_items", "progress_entries", "site_issues", "inspections", "support_requests", "attachments", "notifications",
   "labour_rates", "equipment_rates",

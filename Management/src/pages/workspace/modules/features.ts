@@ -54,6 +54,9 @@ export const featureCatalog: FeaturePage[] = [
     tab("Requisitions", ["requisitions.view"], [part("requisitions", "Requests", ["view", "create", "edit", "approve"]), also("purchase_orders", "Make a purchase order from a request", ["create"])], { label: "Requests" }),
     tab("Purchase orders", ["purchase_orders.view"], [part("purchase_orders", "Purchase orders", ["view", "create", "edit", "approve"]), also("goods_receipts", "Record a delivery", ["create"])]),
     tab("Goods receipts", ["goods_receipts.view"], [part("goods_receipts", "Deliveries", ["view", "create", "edit", "approve"])], { label: "Deliveries" }),
+    tab("Invoices", ["supplier_invoices.view"], [part("supplier_invoices", "Supplier invoices", ["view", "create", "edit", "approve"])]),
+    tab("Returns", ["supplier_returns.view"], [part("supplier_returns", "Returns to supplier", ["view", "create", "edit"])], { label: "Returns" }),
+    tab("Supplier report card", ["purchase_orders.view"], [], { label: "Supplier rating" }),
     tab("Stock", ["stock.view"], [part("stock", "Stock", ["view", "edit"]), part("stores", "Stores", ["view", "create"])]),
     tab("Subcontracts", ["subcontracts.view"], [part("subcontracts", "Subcontracts", ["view", "create", "edit", "approve"])])
   ] },
@@ -73,7 +76,7 @@ export const featureCatalog: FeaturePage[] = [
     tab("People on this project", ["project_assignments.view"], [also("project_assignments", "Add or remove people", ["create"])], { show: "workforce_people.view" })
   ] },
   { module: "Equipment", tabs: [
-    tab("Plant on project", ["project_assignments.view"], [also("project_assignments", "Add or remove machines", ["create"])], { show: "equipment_plant.view" }),
+    tab("Plant on project", ["project_assignments.view"], [also("project_assignments", "Add or remove machines", ["create"])], { show: "equipment_plant.view", label: "On this project" }),
     tab("Maintenance", ["service_records.view"], [part("service_records", "Services and repairs", ["view", "create", "edit", "delete"])])
   ] },
   { module: "Progress & Performance", tabs: [tab("Progress", ["work_orders.view"], [], { show: "progress_page.view" })] },

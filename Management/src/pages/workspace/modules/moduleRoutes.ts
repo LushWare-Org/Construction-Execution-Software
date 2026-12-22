@@ -30,7 +30,7 @@ export const moduleTitles: Record<ModuleName, string> = {
   "Daily Logs": "Daily reports",
   "Materials & Procurement": "Materials",
   Workforce: "Labour & timesheets",
-  Equipment: "Equipment",
+  Equipment: "Machines & equipment",
   "Cost Control": "Costs & budget",
   "Quality & Inspections": "Inspections",
   "Site Coordination": "Site issues",

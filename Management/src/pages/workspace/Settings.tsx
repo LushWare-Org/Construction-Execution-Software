@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, Building2, ChevronDown, ChevronRight, Copy, Eye, History, KeyRound, ListChecks, ListOrdered, Mail, Plus, RotateCcw, ShieldCheck, SlidersHorizontal, Trash2, UserRound, UsersRound, type LucideIcon } from "lucide-react";
+import { ArrowDown, ArrowUp, Building2, CalendarDays, Package, Truck, ChevronDown, ChevronRight, Copy, Eye, History, KeyRound, ListChecks, ListOrdered, Mail, Plus, RotateCcw, ShieldCheck, SlidersHorizontal, Trash2, UserRound, UsersRound, type LucideIcon } from "lucide-react";
 import { api, type CompanyResourceRecord, type CompanyRole, type CompanySettings, type CompanyUser, type JobChange, type JobSetup, type ProcurementOwners, type ProgressMethod, type ProjectMembership, type ProjectSettings, type ProjectSettingsInput, type SequenceStep, type SequenceTemplate, type SequenceTemplateInput, PROGRESS_METHOD_LABELS } from "../../lib/api";
 import { changePassword } from "../../lib/auth";
 import { cache } from "../../lib/cache";
@@ -169,7 +169,7 @@ export function Settings({ projectLabel, projects, selectedProjectId, settingsTa
             }, `${membership.user.full_name || membership.user.email} taken off ${projectLabel}.`)} />)}
           {tab === "Jobs" && <JobsTab hasProject={Boolean(selectedProjectId)} previewing={previewJob ?? null} onPreview={onPreviewJob} onJobsChanged={() => { if (selectedProjectId) api.listProjectRoles(selectedProjectId).then(setJobRoles).catch(() => undefined); }} />}
           {tab === "Roles & permissions" && <RolesTab roles={jobRoles} memberships={memberships} showCounts={canManage} />}
-          {tab === "Project configuration" && needsProject(settings && <ConfigurationTab key={settings.project_id} projectId={selectedProjectId} settings={settings} readOnly={!canManage}
+          {tab === "Project configuration" && needsProject(settings && <ConfigurationTab key={settings.project_id} projectId={selectedProjectId} settings={settings} readOnly={!canManage} isAdmin={canManageCompany}
             onSave={(input) => run(async () => { setSettings(await api.saveProjectSettings(selectedProjectId, input)); }, "Project details saved.")} />)}
           {tab === "Work sequences" && <SequencesTab readOnly={!canManageCompany} run={run} />}
         </Panel>
@@ -707,20 +707,21 @@ function SequenceDialog({ template, onClose, onSave, onDelete }: { template: Seq
   </Dialog>;
 }
 
-function ConfigurationTab({ projectId, settings, readOnly, onSave }: {
+function ConfigurationTab({ projectId, settings, readOnly, isAdmin, onSave }: {
   projectId: string;
   settings: ProjectSettings;
   readOnly: boolean;
+  isAdmin: boolean;
   onSave: (input: ProjectSettingsInput) => Promise<boolean>;
 }) {
   const [form, setForm] = useState({
     name: settings.name, timezone: settings.timezone, currency: settings.currency, notes: settings.notes, wbs_max_depth: settings.wbs_max_depth ?? 5, work_days: settings.work_days ?? [1, 2, 3, 4, 5, 6], progress_method: settings.progress_method ?? "duration", material_buffer_days: settings.material_buffer_days ?? 3,
     approval_days: settings.approval_days ?? 2, quote_days: settings.quote_days ?? 3, escalate_pm_days: settings.escalate_pm_days ?? 2, escalate_director_days: settings.escalate_director_days ?? 5,
-    procurement_owner_id: settings.procurement_owner_id ?? null, auto_draft_requisitions: settings.auto_draft_requisitions ?? true, receipt_tolerance_pct: settings.receipt_tolerance_pct ?? 0,
+    procurement_owner_id: settings.procurement_owner_id ?? null, auto_draft_requisitions: settings.auto_draft_requisitions ?? true, receipt_tolerance_pct: settings.receipt_tolerance_pct ?? 0, po_approval_limit: settings.po_approval_limit ?? null,
     delivery_address: settings.delivery_address ?? "", delivery_hours: settings.delivery_hours ?? "", site_contact_name: settings.site_contact_name ?? "", site_contact_phone: settings.site_contact_phone ?? ""
   });
   const owners = useLoader(() => api.getProcurementOwners(projectId), [projectId], null as ProcurementOwners | null);
-  const email = useLoader(() => api.getEmailStatus(), [], null as { configured: boolean } | null);
+  const [section, setSection] = useState("general");
   const memberOptions = (owners.data?.members ?? []).map((member) => ({ value: member.user_id, label: member.role_name ? `${member.name} · ${member.role_name}` : member.name }));
   const number = (key: "approval_days" | "quote_days" | "escalate_pm_days" | "escalate_director_days" | "receipt_tolerance_pct") => (event: { target: { value: string } }) => setForm({ ...form, [key]: Number(event.target.value) });
   const [saving, setSaving] = useState(false);
@@ -731,8 +732,7 @@ function ConfigurationTab({ projectId, settings, readOnly, onSave }: {
     await onSave(form);
     setSaving(false);
   }
-  return <form onSubmit={submit} className="grid max-w-3xl gap-5 p-5"><fieldset disabled={readOnly || saving} className="contents">
-    {readOnly && <Hint>Only the project manager can change these.</Hint>}
+  const general = <>
     <div className="grid gap-4 sm:grid-cols-2">
       <label className={`${labelClass} sm:col-span-2`}><span>Project name<Req /></span><input required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} className={inputClass} /></label>
       <label className={labelClass}><span>Currency<Req /></span><input required maxLength={3} value={form.currency} onChange={(event) => setForm({ ...form, currency: event.target.value.toUpperCase() })} placeholder="e.g. LKR" className={inputClass} /></label>
@@ -749,48 +749,52 @@ function ConfigurationTab({ projectId, settings, readOnly, onSave }: {
           }} />{name}
         </label>;
       })}</div>
-      <span className="text-sm text-slate-600">Activity durations only count these days.</span>
     </fieldset>
-    <FieldGroup title="Site deliveries" hint="Printed on every purchase order so suppliers know where to go and who to call.">
-      <div className="grid gap-4 sm:grid-cols-2">
+    <label className={labelClass}>Notes<textarea rows={4} value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} className={inputClass} /></label>
+  </>;
+  const deliveries = <div className="grid gap-4 sm:grid-cols-2">
         <label className={`${labelClass} sm:col-span-2`}>Delivery address<textarea rows={2} value={form.delivery_address} onChange={(event) => setForm({ ...form, delivery_address: event.target.value })} placeholder="e.g. 45 Galle Rd, Colombo 03 — use Gate 2 (Duplication Rd side)" className={inputClass} /></label>
         <label className={labelClass}>Site contact<input value={form.site_contact_name} onChange={(event) => setForm({ ...form, site_contact_name: event.target.value })} placeholder="e.g. Kamal Perera" className={inputClass} /></label>
         <label className={labelClass}>Contact phone<input type="tel" value={form.site_contact_phone} onChange={(event) => setForm({ ...form, site_contact_phone: event.target.value })} placeholder="e.g. 077 123 4567" className={inputClass} /></label>
         <label className={`${labelClass} sm:col-span-2`}>Receiving hours<input value={form.delivery_hours} onChange={(event) => setForm({ ...form, delivery_hours: event.target.value })} placeholder="e.g. Mon–Sat 7am–5pm, no trucks after 6pm" className={inputClass} /></label>
-      </div>
-    </FieldGroup>
-    <label className={labelClass}>Notes<textarea rows={4} value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} className={inputClass} /></label>
-    <FieldGroup title="Planning rules" hint="Usually left as they are.">
-      <div className="grid gap-4 sm:grid-cols-2">
-        <label className={labelClass}><span>Extra days added to material delivery time<Req /></span><input required type="number" min={0} max={60} value={form.material_buffer_days} onChange={(event) => setForm({ ...form, material_buffer_days: Number(event.target.value) })} className={inputClass} />
-          <span className="font-normal text-slate-600">A safety margin used when working out the last day to order.</span></label>
+      </div>;
+  const planning = <div className="grid gap-4 sm:grid-cols-2">
+        <label className={labelClass}><span>Extra days added to material delivery time<Req /></span><input required type="number" min={0} max={60} value={form.material_buffer_days} onChange={(event) => setForm({ ...form, material_buffer_days: Number(event.target.value) })} className={inputClass} /></label>
         <label className={labelClass}><span>Most levels in the work breakdown<Req /></span><input required type="number" min={1} max={10} value={form.wbs_max_depth} onChange={(event) => setForm({ ...form, wbs_max_depth: Number(event.target.value) })} className={inputClass} /></label>
-        <label className={`${labelClass} sm:col-span-2`}>How package progress adds up to the phase<Select value={form.progress_method} onChange={(value) => setForm({ ...form, progress_method: value as ProgressMethod })} options={(Object.keys(PROGRESS_METHOD_LABELS) as ProgressMethod[]).map((value) => ({ value, label: PROGRESS_METHOD_LABELS[value] }))} />
-          <span className="font-normal text-slate-600">Where a value is missing, planned duration is used.</span></label>
-      </div>
-    </FieldGroup>
-    <FieldGroup title="Material ordering rules" hint="Used to work out when each material must be requested and ordered, who is reminded, and when it is escalated.">
-      {email.data && !email.data.configured && <Hint>Email is not set up on this system yet, so reminders only appear in the app under Needs you. Ask your administrator to set up email (SMTP) so people are reminded every morning.</Hint>}
-      <div className="grid gap-4 sm:grid-cols-2">
-        <label className={labelClass}><span>Days to get a request approved<Req /></span><input required type="number" min={0} max={30} value={form.approval_days} onChange={number("approval_days")} className={inputClass} />
-          <span className="font-normal text-slate-600">Time from raising a request to its approval.</span></label>
-        <label className={labelClass}><span>Days to get prices and make the order<Req /></span><input required type="number" min={0} max={30} value={form.quote_days} onChange={number("quote_days")} className={inputClass} />
-          <span className="font-normal text-slate-600">Time from approval to an approved purchase order.</span></label>
+        <label className={`${labelClass} sm:col-span-2`}>How package progress adds up to the phase<Select value={form.progress_method} onChange={(value) => setForm({ ...form, progress_method: value as ProgressMethod })} options={(Object.keys(PROGRESS_METHOD_LABELS) as ProgressMethod[]).map((value) => ({ value, label: PROGRESS_METHOD_LABELS[value] }))} /></label>
+      </div>;
+  const ordering = <div className="grid gap-4 sm:grid-cols-2">
+        <label className={labelClass}><span>Days to get a request approved<Req /></span><input required type="number" min={0} max={30} value={form.approval_days} onChange={number("approval_days")} className={inputClass} /></label>
+        <label className={labelClass}><span>Days to get prices and make the order<Req /></span><input required type="number" min={0} max={30} value={form.quote_days} onChange={number("quote_days")} className={inputClass} /></label>
         <label className={labelClass}><span>Tell the project manager after<Req /></span><span className="flex items-center gap-2"><input required type="number" min={1} max={30} value={form.escalate_pm_days} onChange={number("escalate_pm_days")} className={inputClass} /><span className="shrink-0 font-normal text-slate-600">days late</span></span></label>
         <label className={labelClass}><span>Tell the director after<Req /></span><span className="flex items-center gap-2"><input required type="number" min={2} max={60} value={form.escalate_director_days} onChange={number("escalate_director_days")} className={inputClass} /><span className="shrink-0 font-normal text-slate-600">days late</span></span>
-          {form.escalate_director_days <= form.escalate_pm_days ? <span className="font-normal text-rose-700">Must be more days than for the project manager.</span> : <span className="font-normal text-slate-600">Company admins are told at this point.</span>}</label>
-        <label className={labelClass}>Default buyer<Select value={form.procurement_owner_id ?? ""} onChange={(value) => setForm({ ...form, procurement_owner_id: value || null })} options={memberOptions} placeholder="No default — everyone who can request is told" />
-          <span className="font-normal text-slate-600">Reminded about every material without a buyer for its category.</span></label>
-        <label className={labelClass}><span>Extra allowed on a delivery<Req /></span><span className="flex items-center gap-2"><input required type="number" min={0} max={50} value={form.receipt_tolerance_pct} onChange={number("receipt_tolerance_pct")} className={inputClass} /><span className="shrink-0 font-normal text-slate-600">% over the order</span></span>
-          <span className="font-normal text-slate-600">0 means a delivery can never be more than was ordered.</span></label>
-        <label className="flex min-h-11 items-start gap-3 text-sm text-slate-800 sm:col-span-2"><input type="checkbox" className="mt-0.5 size-5" checked={form.auto_draft_requisitions} onChange={(event) => setForm({ ...form, auto_draft_requisitions: event.target.checked })} />
-          <span><strong className="block">Draft requests automatically</strong><span className="text-slate-600">A week before a request is due, a draft is made for the buyer. They check it and send it for approval.</span></span></label>
-      </div>
-    </FieldGroup>
-    {!readOnly && <FormActions saving={saving} label="Save project details" />}
-  </fieldset>
-    <CategoryBuyers projectId={projectId} readOnly={readOnly} owners={owners.data} memberOptions={memberOptions} onChanged={() => void owners.reload()} />
-  </form>;
+          {form.escalate_director_days <= form.escalate_pm_days && <span className="font-normal text-rose-700">Must be more days than for the project manager.</span>}</label>
+        <label className={labelClass}>Default buyer<Select value={form.procurement_owner_id ?? ""} onChange={(value) => setForm({ ...form, procurement_owner_id: value || null })} options={memberOptions} placeholder="No default buyer" /></label>
+        <label className={labelClass}><span>Extra allowed on a delivery<Req /></span><span className="flex items-center gap-2"><input required type="number" min={0} max={50} value={form.receipt_tolerance_pct} onChange={number("receipt_tolerance_pct")} className={inputClass} /><span className="shrink-0 font-normal text-slate-600">% over the order</span></span></label>
+        <label className={`${labelClass} sm:col-span-2`}>Project manager can approve orders up to
+          <span className="flex items-center gap-2"><input type="number" min={0} step={1} disabled={!isAdmin} value={form.po_approval_limit ?? ""} onChange={(event) => setForm({ ...form, po_approval_limit: event.target.value === "" ? null : Math.round(Number(event.target.value)) })} placeholder="No limit" className={inputClass} />
+            <span className="shrink-0 font-normal text-slate-600">{settings.currency}</span></span>
+          <span className="font-normal text-slate-600">Bigger orders, and orders that go over budget, need a company admin.{isAdmin ? "" : " Only a company admin can change this."}</span></label>
+        <label className="flex min-h-11 items-center gap-3 text-sm font-semibold text-slate-800 sm:col-span-2"><input type="checkbox" className="size-5" checked={form.auto_draft_requisitions} onChange={(event) => setForm({ ...form, auto_draft_requisitions: event.target.checked })} />Draft requests automatically</label>
+      </div>;
+  const sections: Array<{ key: string; label: string; icon: LucideIcon; content: ReactNode }> = [
+    { key: "general", label: "General", icon: SlidersHorizontal, content: general },
+    { key: "deliveries", label: "Site deliveries", icon: Truck, content: deliveries },
+    { key: "planning", label: "Planning", icon: CalendarDays, content: planning },
+    { key: "ordering", label: "Material ordering", icon: Package, content: ordering },
+    ...((owners.data?.categories.length ?? 0) > 0 ? [{ key: "buyers", label: "Buyers", icon: UsersRound, content: <CategoryBuyers projectId={projectId} readOnly={readOnly} owners={owners.data} memberOptions={memberOptions} onChanged={() => void owners.reload()} /> }] : [])
+  ];
+  const jumpToInvalid = (event: FormEvent<HTMLDivElement>) => {
+    const key = (event.target as HTMLElement).closest<HTMLElement>("[data-section]")?.dataset.section;
+    if (key && key !== section) setSection(key);
+  };
+  return <form onSubmit={submit} className="grid max-w-3xl gap-5 p-5"><fieldset disabled={readOnly || saving} className="contents">
+    {readOnly && <Hint>Only the project manager can change these.</Hint>}
+    <div className="flex flex-wrap gap-2">{sections.map(({ key, label, icon: Icon }) =>
+      <button key={key} type="button" onClick={() => setSection(key)} className={key === section ? primaryButtonClass : secondaryButtonClass}><Icon size={16} />{label}</button>)}</div>
+    <div className="contents" onInvalidCapture={jumpToInvalid}>{sections.map(({ key, content }) => <div key={key} data-section={key} hidden={key !== section} className="grid gap-4">{content}</div>)}</div>
+    {!readOnly && section !== "buyers" && <FormActions saving={saving} label="Save project details" />}
+  </fieldset></form>;
 }
 
 function CategoryBuyers({ projectId, readOnly, owners, memberOptions, onChanged }: { projectId: string; readOnly: boolean; owners: ProcurementOwners | null; memberOptions: Array<{ value: string; label: string }>; onChanged: () => void }) {
@@ -799,11 +803,15 @@ function CategoryBuyers({ projectId, readOnly, owners, memberOptions, onChanged 
   async function change(category: string, userId: string) {
     if (await action.run(() => api.setProcurementOwner(projectId, category, userId || null), userId ? `Buyer for ${category} saved.` : `${category} now uses the default buyer.`) !== undefined) onChanged();
   }
-  return <FieldGroup title="Buyer for each kind of material" hint="The buyer is reminded about every material in their category. Saved as soon as you choose. A buyer set on a single line in the order plan comes first.">
+  return <>
+    <div className="grid gap-1 rounded-lg bg-slate-50 p-3 text-sm text-slate-700">
+      <p><strong>Who orders each type of material?</strong> That person gets the reminders and the draft requests for it. For example, Steel → the person who buys steel.</p>
+      <p className="text-slate-600">Leave it as "Use the default buyer" to use the default buyer from Material ordering. Saved as soon as you choose.</p>
+    </div>
     <Notice error={action.error} notice={action.notice} onClose={action.clear} />
     <div className="grid gap-3 sm:grid-cols-2">{owners.categories.map((row) => <label key={row.category} className={labelClass}>{row.category}
       <Select value={row.user_id ?? ""} disabled={readOnly || action.busy} onChange={(value) => void change(row.category, value)} options={memberOptions} placeholder="Use the default buyer" /></label>)}</div>
-  </FieldGroup>;
+  </>;
 }
 
 const actionOrder: FeatureAction[] = ["view", "create", "edit", "delete", "approve"];

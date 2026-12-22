@@ -10,7 +10,7 @@ import { useRefs, type Refs } from "./modules/refs";
 import type { Can, ModulePageProps } from "./modules/types";
 
 const categories = ["Labour", "Materials", "Equipment", "Subcontract", "Overheads"];
-const categoryLabel: Record<string, string> = { Labour: "Labour", Materials: "Materials", Equipment: "Machines (plant)", Subcontract: "Subcontract", Overheads: "Overheads" };
+const categoryLabel: Record<string, string> = { Labour: "Labour", Materials: "Materials", Equipment: "Machines & equipment", Subcontract: "Subcontract", Overheads: "Overheads" };
 const categoryOptions = categories.map((value) => ({ value, label: categoryLabel[value] }));
 const sourceLabels: Record<string, string> = {
   daily_log: "Daily report", daily_log_reversal: "Daily report reopened", stock_issue: "Material used from store", stock_return: "Material returned to store",

@@ -1,5 +1,6 @@
 import { Prisma } from "./generated/prisma/client.js";
 import { loadMaterialPlan } from "./material-plan-query.js";
+import { loadPoApprovalCheck } from "./po-approval.js";
 import { actionKey, buildProcurementActions, escalationLevel, type OpenProcurementDocument, type ProcurementAction } from "./procurement-actions.js";
 
 type Client = { $queryRaw: <T>(query: Prisma.Sql) => Promise<T> };
@@ -62,6 +63,9 @@ export async function loadProcurementActions(client: Client, projectId: string, 
       from public.project_memberships membership join public.users person on person.id = membership.user_id
       where membership.project_id = ${projectId}::uuid`)
   ]);
+  for (const doc of documents) {
+    if (doc.kind === "purchase_order" && doc.status === "Requested") doc.needs_director = (await loadPoApprovalCheck(client, projectId, doc.id)).needs_director;
+  }
   const names = new Map(people.map((person) => [person.id, person.name]));
   const actions: LiveAction[] = buildProcurementActions({ today, rules: plan.rules, lines: plan.lines, reorders: plan.reorders, documents, drafts }).map((action) => {
     const key = actionKey(action);
