@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import {
-  daysLate, deliver, digestEmail, escalationEmail, isSnoozed, loadDraftLinks, loadProcurementActions, planAutoDrafts, Prisma, shouldSendDigest,
+  daysLate, deliver, DIRECTOR_PERMISSION, digestEmail, escalationEmail, isSnoozed, loadDraftLinks, loadProcurementActions, planAutoDrafts, Prisma, shouldSendDigest,
   todayUtc, usersWithPermission, type DigestItem, type LiveAction, type MaterialPlanRow, type Service
 } from "@cems/shared";
 
@@ -46,8 +46,9 @@ export async function syncAutoDrafts(db: Db, projectId: string, lines: readonly 
         values (${projectId}::uuid, 'Draft', ${needBy}::date, ${ownerId}::uuid, true) returning id::text`);
       for (const line of ownerLines) {
         await tx.$executeRaw(Prisma.sql`
-          insert into public.requisition_lines (requisition_id, project_id, material_requirement_id, material_id, qty, need_by)
-          values (${rows[0].id}::uuid, ${projectId}::uuid, ${line.id}::uuid, ${line.material_id}::uuid, ${line.short_qty}, ${line.need_by}::date)`);
+          insert into public.requisition_lines (requisition_id, project_id, material_requirement_id, material_id, qty, need_by, company_supplier_id)
+          values (${rows[0].id}::uuid, ${projectId}::uuid, ${line.id}::uuid, ${line.material_id}::uuid, ${line.short_qty}, ${line.need_by}::date,
+            (select link.supplier_id from public.supplier_materials link where link.material_id = ${line.material_id}::uuid and link.preferred limit 1))`);
       }
     });
     created += 1;
@@ -91,6 +92,7 @@ export async function runProcurementReminders(service: Pick<Service, "db">, toda
     const { actions, plan } = first.plan.rules.auto_draft_requisitions ? await loadProcurementActions(db, project.id, today) : first;
     const permissionUsers = new Map<string, string[]>();
     const holders = async (permission: string) => {
+      if (permission === DIRECTOR_PERMISSION) return admins;
       if (!permissionUsers.has(permission)) permissionUsers.set(permission, [...new Set(await usersWithPermission(service, project.id, permission))]);
       return permissionUsers.get(permission)!;
     };
@@ -111,7 +113,7 @@ export async function runProcurementReminders(service: Pick<Service, "db">, toda
       };
       if (!isSnoozed(state?.snoozed_until, today)) for (const userId of base) add(userId, item);
       const above = [
-        ...(action.level >= 1 ? await holders(ESCALATION_PERMISSION) : []),
+        ...(action.level >= 1 && action.permission !== DIRECTOR_PERMISSION ? await holders(ESCALATION_PERMISSION) : []),
         ...(action.level >= 2 ? admins : [])
       ].filter((userId) => !base.includes(userId));
       for (const userId of above) add(userId, { ...item, escalated: true });

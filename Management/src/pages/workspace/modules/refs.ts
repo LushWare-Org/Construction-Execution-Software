@@ -21,7 +21,7 @@ function labelOf(key: RefKey, row: Record<string, unknown>) {
     const member = row as unknown as ProjectMembership;
     return member.user.full_name || member.user.email;
   }
-  if (key === "workers") return `${String(row.name)} (${String(row.employee_no)})`;
+  if (key === "workers") return `${String(row.name)} (${String(row.employee_no)})${row.teams ? ` · ${String(row.teams)}` : ""}`;
   if (key === "equipment") return `${String(row.asset_tag)} — ${String(row.name)}`;
   if (key === "units") return String(row.code);
   if (row.code && row.name) return `${String(row.code)} — ${String(row.name)}`;

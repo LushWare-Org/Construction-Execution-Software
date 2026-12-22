@@ -1,4 +1,5 @@
 import type { MaterialAlert } from "./material-planning.js";
+import { DIRECTOR_PERMISSION } from "./po-approval.js";
 
 export type ProcurementStage = "raise" | "approve_request" | "create_po" | "approve_po" | "reorder" | "confirm_delivery" | "delivery_overdue";
 export type ProcurementSubject = "requirement" | "requisition" | "purchase_order" | "material";
@@ -46,6 +47,7 @@ export interface OpenProcurementDocument {
   supplier: string | null;
   materials: string | null;
   material_ids: string[] | null;
+  needs_director?: boolean;
 }
 
 export const STAGE_LABELS: Record<ProcurementStage, string> = {
@@ -109,7 +111,7 @@ export function buildProcurementActions(input: {
     } else if (doc.kind === "requisition" && doc.status === "Approved") {
       actions.push({ ...base, subject_type: "requisition", stage: "create_po", due_on: earliest(related.map((line) => line.order_by)) ?? addDays(doc.opened_on, rules.quote_days), owner_ids: owners, permission: "purchase_orders.create", escalates: true });
     } else if (doc.kind === "purchase_order" && doc.status === "Requested") {
-      actions.push({ ...base, subject_type: "purchase_order", stage: "approve_po", due_on: earliest(related.map((line) => line.order_by)) ?? addDays(doc.opened_on, 1), owner_ids: [], permission: "purchase_orders.approve", escalates: true });
+      actions.push({ ...base, subject_type: "purchase_order", stage: "approve_po", due_on: earliest(related.map((line) => line.order_by)) ?? addDays(doc.opened_on, 1), owner_ids: [], permission: doc.needs_director ? DIRECTOR_PERMISSION : "purchase_orders.approve", escalates: true });
     } else if (doc.kind === "purchase_order" && doc.required_date && (doc.status === "Ordered" || doc.status === "In transit")) {
       const buyer = doc.person_id ? [doc.person_id] : [];
       const delivery = `${what}${doc.supplier ? ` from ${doc.supplier}` : ""}, due ${doc.required_date}`;

@@ -11,7 +11,7 @@ import {
 import type { Can, ModulePageProps, WorkOrder } from "./modules/types";
 
 const views = ["All work orders", "What is stopping work"];
-const constraintLabels: Record<string, string> = { "Hold point / inspection": "Inspection not passed", "RFI / drawings": "Question or drawing not answered" };
+const constraintLabels: Record<string, string> = { "Hold point / inspection": "Inspection not passed", "RFI / drawings": "Question or drawing not answered", Plant: "Machines & equipment" };
 const constraintTypes = ["Hold point / inspection", "RFI / drawings", "Materials", "Plant", "Labour", "Permit / access", "Weather", "Other"];
 const statuses = ["Ready", "In progress", "Blocked", "Complete"];
 

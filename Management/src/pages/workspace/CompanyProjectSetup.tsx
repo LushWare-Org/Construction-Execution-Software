@@ -23,7 +23,7 @@ const resources: Resource[] = [
   { key: "crews", label: "Crews", one: "crew", group: "People", fields: [
     { key: "code", label: "Code", auto: true, column: true }, { key: "name", label: "Name", required: true, column: true, example: "Concrete gang" },
     { key: "trade_id", label: "Main trade", type: "ref", ref: "trades", column: true, example: "Mason" }] },
-  { key: "equipment", label: "Machines", one: "machine", group: "Machines & materials", fields: [
+  { key: "equipment", label: "Machines & equipment", one: "machine", group: "Machines & materials", fields: [
     { key: "asset_tag", label: "Asset tag", auto: true, column: true }, { key: "name", label: "Name", required: true, column: true, example: "Excavator" },
     { key: "class", label: "Kind of machine", required: true, column: true, example: "Excavator 20t" },
     { key: "ownership", label: "Ownership", type: "select", required: true, options: ["Own", "Rented", "Leased"], column: true, example: "Own" },
@@ -99,15 +99,10 @@ function CompanyLists({ can, refs, onGiveLogin }: { can: Can; refs: Refs; onGive
   const crewWorkers = (crewId: string) => members.data.filter((member) => member.crew_id === crewId).map((member) => member.worker_id);
 
   function memberCell(crewId: string) {
-    const people = crewWorkers(crewId).map((id) => workerInfo(refs, id));
-    if (people.length === 0) return <span className="text-slate-500">Nobody yet</span>;
-    const byTrade = new Map<string, number>();
-    for (const person of people) byTrade.set(person.trade, (byTrade.get(person.trade) ?? 0) + 1);
-    return <span className="inline-grid gap-1" title={people.map((person) => `${person.name} — ${person.trade}`).join("\n")}>
-      <span className="font-semibold text-slate-800">{people.length} {people.length === 1 ? "person" : "people"}</span>
-      <span className="flex flex-wrap gap-1">{[...byTrade].map(([trade, count]) => <Pill key={trade}>{count} {trade}</Pill>)}</span>
-    </span>;
+    const count = crewWorkers(crewId).length;
+    return count ? <span className="font-semibold text-slate-800">{count} {count === 1 ? "person" : "people"}</span> : <span className="text-slate-500">Nobody yet</span>;
   }
+  const crewDetail = (row: CompanyResourceRecord) => [{ label: "Who is in it", content: <MemberList members={crewWorkers(row.id).map((id) => ({ id, ...workerInfo(refs, id), here: true }))} /> }];
   function cell(row: CompanyResourceRecord, field: Field) {
     const value = row[field.key];
     if (field.type === "boolean") return value ? "Yes" : "No";
@@ -118,7 +113,7 @@ function CompanyLists({ can, refs, onGiveLogin }: { can: Can; refs: Refs; onGive
   const saved = (message: string) => { setEditing(null); action.setNotice(message); void list.reload(); refs.reload(); };
 
   if (editing) return <ResourceDialog resource={key} config={config} refs={refs} row={editing} canDelete={can("company_resources.delete")} onClose={() => setEditing(null)} onSaved={saved} />;
-  if (crewEditing) return <CrewMembersDialog crew={crewEditing} selected={crewWorkers(crewEditing.id)} refs={refs} onClose={() => setCrewEditing(null)} onSaved={() => { setCrewEditing(null); action.setNotice("Crew saved."); void members.reload(); }} />;
+  if (crewEditing) return <CrewMembersDialog crew={crewEditing} selected={crewWorkers(crewEditing.id)} refs={refs} onClose={() => setCrewEditing(null)} onSaved={() => { setCrewEditing(null); action.setNotice("Crew saved."); void members.reload(); refs.reload(); }} />;
   if (suppliersOf) return <MaterialSuppliersDialog material={suppliersOf} links={supplierLinks.data.filter((link) => link.material_id === suppliersOf.id)} refs={refs} onClose={() => setSuppliersOf(null)} onSaved={() => { setSuppliersOf(null); action.setNotice("Suppliers saved. The order plan now uses the usual supplier's delivery time."); void supplierLinks.reload(); }} />;
   if (importing) return <ResourceImport config={config} refs={refs} onClose={() => setImporting(false)} onDone={(added) => { setImporting(false); void list.reload(); refs.reload(); if (added) action.setNotice(`${added} ${added === 1 ? config.one : config.label.toLowerCase()} added.`); }} />;
 
@@ -130,6 +125,7 @@ function CompanyLists({ can, refs, onGiveLogin }: { can: Can; refs: Refs; onGive
       <span className="text-xs text-slate-500">{text(row.employee_no)} · {text(row.employment_type)}</span>
     </span> },
     { label: "Position", render: (row) => tradeName(row) || <span className="text-slate-400">Not set</span> },
+    { label: "Team", render: (row) => row.teams ? text(row.teams) : <span className="text-slate-400">Not in a team</span> },
     { label: "Working on", render: (row) => {
       const projects = projectsOf(row);
       if (projects.length === 0) return <Pill>Free</Pill>;
@@ -169,13 +165,20 @@ function CompanyLists({ can, refs, onGiveLogin }: { can: Can; refs: Refs; onGive
         {key === "workers" && <p className="text-sm text-slate-600">Everyone the company employs, listed once. “Free” means not on any project now.</p>}
         {inactive > 0 && <FilterChips value={statusFilter} onChange={setStatusFilter} options={[{ value: "active", label: "In use", count: list.data.length - inactive }, { value: "inactive", label: "Not in use", count: inactive }, { value: "", label: "All", count: list.data.length }]} />}
       </div>
-      <RowsTable rows={shown} columns={columns} onEdit={editable ? setEditing : undefined} tabs={key === "workers" ? peopleDetail : undefined}
+      <RowsTable rows={shown} columns={columns} onEdit={editable ? setEditing : undefined} tabs={key === "workers" ? peopleDetail : key === "crews" ? crewDetail : undefined}
         actions={key === "crews" && editable ? (row) => <button type="button" className={rowButton("slate")} onClick={() => setCrewEditing(row)}><UsersRound size={16} />Who is in it</button>
           : key === "materials" && editable ? (row) => <button type="button" className={rowButton("slate")} onClick={() => setSuppliersOf(row)}><Truck size={16} />Suppliers</button>
           : key === "workers" && onGiveLogin ? (row) => infoOf(row.id)?.user_id || row.active === false ? null : <button type="button" className={rowButton("slate")} onClick={() => onGiveLogin(row.id)}><KeyRound size={16} />Give login</button> : undefined}
         empty={list.loading ? "Loading…" : search ? "Nothing matches." : `No ${config.label.toLowerCase()} yet.`} />
     </Panel>
   </div>;
+}
+
+function MemberList({ members }: { members: Array<{ id: string; name: string; trade: string; here: boolean }> }) {
+  if (members.length === 0) return <p className="text-sm text-slate-500">Nobody in this crew yet.</p>;
+  return <ul className="grid gap-1.5">{[...members].sort((a, b) => a.name.localeCompare(b.name)).map((member) => <li key={member.id} className="text-sm text-slate-800">
+    <strong className="font-semibold">{member.name}</strong> <span className="text-slate-500">· {member.trade}</span>{!member.here && <span className="ml-2 text-xs font-semibold text-amber-700">not on this project</span>}
+  </li>)}</ul>;
 }
 
 function workerInfo(refs: Refs, id: string) {
@@ -279,7 +282,7 @@ function ResourceDialog({ resource, config, refs, row, canDelete, onClose, onSav
     <div className="grid gap-4 sm:grid-cols-2">{fields.map((field) => {
       const value = values[field.key];
       if (field.type === "boolean") return <label key={field.key} className="flex min-h-11 items-center gap-3 text-sm font-semibold text-slate-700 sm:col-span-2"><input type="checkbox" className="size-5" checked={Boolean(value)} onChange={(event) => set(field.key, event.target.checked)} />{field.label}</label>;
-      const options: Option[] = field.type === "ref" && field.ref ? refs.options(field.ref).filter((option) => option.value !== id) : (field.options ?? []).map((option) => ({ value: option, label: option === "Equipment" ? "Machines (plant)" : option }));
+      const options: Option[] = field.type === "ref" && field.ref ? refs.options(field.ref).filter((option) => option.value !== id) : (field.options ?? []).map((option) => ({ value: option, label: option === "Equipment" ? "Machines & equipment" : option }));
       return <label key={field.key} className={labelClass}><span>{field.label}{field.required && <Req />}</span>{field.type === "select" || field.type === "ref"
         ? <Select required={field.required} value={String(value ?? "")} onChange={(next) => set(field.key, next)} options={options} placeholder={field.required ? undefined : "Not set"} />
         : <input type={field.type === "email" ? "email" : field.type === "number" ? "number" : "text"} min={field.min} max={field.max} step={field.type === "number" ? 1 : undefined} required={field.required} value={String(value ?? "")} onChange={(event) => set(field.key, event.target.value)} placeholder={field.example ? `e.g. ${field.example}` : undefined} className={inputClass} />}</label>;
@@ -327,7 +330,7 @@ function ResourceImport({ config, refs, onClose, onDone }: { config: Resource; r
 
 const assignmentTypes: Array<{ key: AssignmentResourceType; label: string; one: string; ref: RefKey; group: string }> = [
   { key: "worker", label: "People", one: "people", ref: "workers", group: "" }, { key: "crew", label: "Crews", one: "crews", ref: "crews", group: "" },
-  { key: "equipment", label: "Machines", one: "machines", ref: "equipment", group: "" }, { key: "material", label: "Materials", one: "materials", ref: "materials", group: "" },
+  { key: "equipment", label: "Machines & equipment", one: "machines", ref: "equipment", group: "" }, { key: "material", label: "Materials", one: "materials", ref: "materials", group: "" },
   { key: "supplier", label: "Suppliers", one: "suppliers", ref: "suppliers", group: "" }, { key: "subcontractor", label: "Subcontractors", one: "subcontractors", ref: "subcontractors", group: "" }
 ];
 
@@ -343,6 +346,18 @@ function ProjectAssignments({ projectId, can, refs }: { projectId: string; can: 
     .filter((row) => row.name.toLowerCase().includes(search.toLowerCase()))
     .sort((a, b) => a.name.localeCompare(b.name));
   const assignedIds = new Set(list.data.filter((row) => row.resource_type === type).map((row) => row.resource_id));
+  const crewMembers = useLoader(() => type === "crew" ? api.listCrewMembers() : Promise.resolve([] as CrewMember[]), [type], [] as CrewMember[]);
+  const workersHere = new Set(list.data.filter((row) => row.resource_type === "worker" && row.active !== false).map((row) => row.resource_id));
+  const membersOf = (crewId: string) => crewMembers.data.filter((member) => member.crew_id === crewId).map((member) => ({ id: member.worker_id, ...workerInfo(refs, member.worker_id), here: workersHere.has(member.worker_id) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  async function addMissing(crewName: string, ids: string[]) {
+    const done = await action.run(async () => {
+      for (const id of ids) await api.createAssignment(projectId, { resource_type: "worker", resource_id: id, from_date: null, to_date: null, active: true });
+      return true;
+    }, `${ids.length} ${ids.length === 1 ? "person" : "people"} from ${crewName} added to this project.`);
+    if (done) { void list.reload(); refs.reload(); }
+  }
 
   async function remove(id: string, name: string) {
     if (!window.confirm(`Take ${name} off this project? Old records are kept.`)) return;
@@ -362,9 +377,22 @@ function ProjectAssignments({ projectId, can, refs }: { projectId: string; can: 
         <SearchToolbar value={search} onChange={setSearch} placeholder={`Search ${current.one}`} />
       </div>
       <RowsTable<(typeof rows)[number]> rows={rows} empty={list.loading ? "Loading…" : search ? "Nothing matches." : `No ${current.one} on this project yet.`}
-        actions={can("project_assignments.delete") ? (row) => <button type="button" className={rowButton("red")} onClick={() => void remove(row.id, row.name)}>Take off project</button> : undefined}
+        tabs={type === "crew" ? (row) => [{ label: "Who is in it", content: <MemberList members={membersOf(row.resource_id)} /> }] : undefined}
+        actions={can("project_assignments.delete") || can("project_assignments.create") ? (row) => {
+          const missing = type === "crew" ? membersOf(row.resource_id).filter((member) => !member.here) : [];
+          return <>
+            {missing.length > 0 && can("project_assignments.create") && <button type="button" disabled={action.busy} className={rowButton()} onClick={() => void addMissing(row.name, missing.map((member) => member.id))}>Add {missing.length} missing</button>}
+            {can("project_assignments.delete") && <button type="button" className={rowButton("red")} onClick={() => void remove(row.id, row.name)}>Take off project</button>}
+          </>;
+        } : undefined}
         columns={[
           { label: "Name", render: (row) => <strong className="text-slate-900">{row.name}</strong> },
+          ...(type === "crew" ? [{ label: "Who is in it", render: (row: (typeof rows)[number]) => {
+            const members = membersOf(row.resource_id);
+            if (members.length === 0) return <span className="text-slate-500">Nobody yet</span>;
+            const away = members.filter((member) => !member.here).length;
+            return <span><strong className="font-semibold text-slate-800">{members.length} {members.length === 1 ? "person" : "people"}</strong>{away > 0 && <small className="block text-xs font-semibold text-amber-700">{away} not on this project</small>}</span>;
+          } }] : []),
           { label: "From", render: (row) => row.from_date ? day(row.from_date) : "Start" },
           { label: "Until", render: (row) => row.to_date ? day(row.to_date) : "End" }
         ]} />
@@ -388,9 +416,9 @@ function ProjectPeople({ projectId, can, refs, assignments, onChanged }: { proje
   const loginOf = (workerId: string) => people.data.find((item) => item.worker_id === workerId)?.user_id ?? null;
   const membershipOf = (userId: string | null) => userId ? memberships.data.find((item) => item.user_id === userId) ?? null : null;
   const positionOf = (workerId: string) => { const tradeId = refs.find("workers", workerId)?.trade_id; return tradeId ? refs.label("trades", tradeId) : ""; };
-  const rows = assignments.map((row) => ({ ...row, name: refs.label("workers", row.resource_id), position: positionOf(row.resource_id), userId: loginOf(row.resource_id) }))
+  const rows = assignments.map((row) => { const worker = refs.find("workers", row.resource_id); return { ...row, name: worker ? String(worker.name) : "—", employeeNo: worker ? String(worker.employee_no ?? "") : "", teams: worker?.teams ? String(worker.teams) : "", position: positionOf(row.resource_id), userId: loginOf(row.resource_id) }; })
     .map((row) => ({ ...row, membership: membershipOf(row.userId) }))
-    .filter((row) => `${row.name} ${row.position} ${row.membership?.role_name ?? ""}`.toLowerCase().includes(search.toLowerCase()))
+    .filter((row) => `${row.name} ${row.employeeNo} ${row.teams} ${row.position} ${row.membership?.role_name ?? ""}`.toLowerCase().includes(search.toLowerCase()))
     .sort((a, b) => a.name.localeCompare(b.name));
   const reload = () => { void memberships.reload(); void people.reload(); onChanged(); };
 
@@ -420,7 +448,8 @@ function ProjectPeople({ projectId, can, refs, assignments, onChanged }: { proje
         {can("project_assignments.delete") && <button type="button" className={rowButton("red")} onClick={() => void remove(row)}>Take off project</button>}
       </>}
       columns={[
-        { label: "Name", render: (row) => <strong className="text-slate-900">{row.name}</strong> },
+        { label: "Name", render: (row) => <><strong className="block whitespace-nowrap text-slate-900">{row.name}</strong><small className="text-xs text-slate-500">{row.employeeNo}</small></> },
+        { label: "Team", render: (row) => row.teams || <span className="text-slate-400">Not in a team</span> },
         { label: "Position", render: (row) => row.position || <span className="text-slate-500">—</span> },
         { label: "Job on this project", render: (row) => row.membership ? <Pill tone="blue">{row.membership.role_name ?? row.membership.role}</Pill> : row.userId ? <Pill tone="amber">Has login, no access yet</Pill> : <span className="text-slate-500">No login</span> },
         { label: "From", render: (row) => row.from_date ? day(row.from_date) : "Start" },

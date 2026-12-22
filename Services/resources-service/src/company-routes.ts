@@ -201,7 +201,16 @@ export function registerCompanyRoutes(service: Service) {
         from public.cost_codes order by path
       `);
     }
-    return delegateOf(service, params.data.resource).findMany({ orderBy: orderBy[params.data.resource] });
+    const rows = await delegateOf(service, params.data.resource).findMany({ orderBy: orderBy[params.data.resource] });
+    if (params.data.resource !== "workers") return rows;
+    const teams = await db.$queryRaw<Array<{ worker_id: string; teams: string; crews: unknown }>>(Prisma.sql`
+      select member.worker_id::text as worker_id, string_agg(crew.name, ', ' order by crew.name) as teams,
+        json_agg(json_build_object('code', crew.code, 'name', crew.name, 'trade', trade.name, 'role', member.role) order by crew.name) as crews
+      from public.crew_members member join public.company_crews crew on crew.id = member.crew_id and crew.active
+      left join public.trades trade on trade.id = crew.trade_id
+      group by member.worker_id`);
+    const byWorker = new Map(teams.map((row) => [row.worker_id, row]));
+    return rows.map((row) => ({ ...row, teams: byWorker.get(String(row.id))?.teams ?? null, crews: byWorker.get(String(row.id))?.crews ?? [] }));
   });
 
   app.post("/company/:resource", async (request, reply) => {

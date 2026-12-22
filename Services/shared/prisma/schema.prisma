@@ -219,6 +219,7 @@ model ProjectSettings {
   procurement_owner_id String? @db.Uuid
   auto_draft_requisitions Boolean @default(true)
   receipt_tolerance_pct Int @default(0) @db.SmallInt
+  po_approval_limit Int?
   delivery_address String @default("")
   delivery_hours String @default("")
   site_contact_name String @default("")

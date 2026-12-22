@@ -30,6 +30,7 @@ const projectSettingsSchema = z.object({
   procurement_owner_id: z.uuid().nullable().optional(),
   auto_draft_requisitions: z.boolean().optional(),
   receipt_tolerance_pct: z.number().int().min(0).max(50).optional(),
+  po_approval_limit: z.number().int().min(0).max(2_000_000_000).nullable().optional(),
   delivery_address: z.string().trim().max(500).optional(),
   delivery_hours: z.string().trim().max(200).optional(),
   site_contact_name: z.string().trim().max(200).optional(),
@@ -43,7 +44,7 @@ const createMembershipSchema = z.object({ email: z.string().trim().toLowerCase()
   .refine((value) => value.email || value.user_id, "Choose a person");
 const updateMembershipSchema = z.object({ role: projectRoleSchema.optional(), role_key: roleKeySchema.optional() })
   .refine((value) => value.role || value.role_key, "Choose a role");
-const projectSettingsSelect = { project_id: true, name: true, timezone: true, currency: true, notes: true, wbs_max_depth: true, work_days: true, progress_method: true, material_buffer_days: true, approval_days: true, quote_days: true, escalate_pm_days: true, escalate_director_days: true, procurement_owner_id: true, auto_draft_requisitions: true, receipt_tolerance_pct: true, delivery_address: true, delivery_hours: true, site_contact_name: true, site_contact_phone: true, updated_by: true, created_at: true, updated_at: true } as const;
+const projectSettingsSelect = { project_id: true, name: true, timezone: true, currency: true, notes: true, wbs_max_depth: true, work_days: true, progress_method: true, material_buffer_days: true, approval_days: true, quote_days: true, escalate_pm_days: true, escalate_director_days: true, procurement_owner_id: true, auto_draft_requisitions: true, receipt_tolerance_pct: true, po_approval_limit: true, delivery_address: true, delivery_hours: true, site_contact_name: true, site_contact_phone: true, updated_by: true, created_at: true, updated_at: true } as const;
 const membershipSelect = { id: true, project_id: true, user_id: true, role: true, role_id: true, created_at: true, user: { select: { email: true, full_name: true } }, role_ref: { select: { key: true, name: true } } } as const;
 type ProjectRole = z.infer<typeof projectRoleSchema>;
 
@@ -101,7 +102,7 @@ app.get("/projects/:projectId/settings", async (request, reply) => {
   const context = await projectContext(request, reply, "projects.view");
   if (!context) return;
   const settings = await db.projectSettings.findUnique({ where: { project_id: context.projectId }, select: projectSettingsSelect });
-  return settings ?? { project_id: context.projectId, name: "", timezone: "UTC", currency: "USD", notes: "", wbs_max_depth: 5, work_days: [1, 2, 3, 4, 5, 6], progress_method: "duration", material_buffer_days: 3, approval_days: 2, quote_days: 3, escalate_pm_days: 2, escalate_director_days: 5, procurement_owner_id: null, auto_draft_requisitions: true, receipt_tolerance_pct: 0, delivery_address: "", delivery_hours: "", site_contact_name: "", site_contact_phone: "", updated_by: context.userId, created_at: null, updated_at: null };
+  return settings ?? { project_id: context.projectId, name: "", timezone: "UTC", currency: "USD", notes: "", wbs_max_depth: 5, work_days: [1, 2, 3, 4, 5, 6], progress_method: "duration", material_buffer_days: 3, approval_days: 2, quote_days: 3, escalate_pm_days: 2, escalate_director_days: 5, procurement_owner_id: null, auto_draft_requisitions: true, receipt_tolerance_pct: 0, po_approval_limit: null, delivery_address: "", delivery_hours: "", site_contact_name: "", site_contact_phone: "", updated_by: context.userId, created_at: null, updated_at: null };
 });
 
 app.put("/projects/:projectId/settings", async (request, reply) => {
@@ -112,6 +113,10 @@ app.put("/projects/:projectId/settings", async (request, reply) => {
   if (parsed.data.procurement_owner_id) {
     const member = await db.projectMembership.findUnique({ where: { project_id_user_id: { project_id: context.projectId, user_id: parsed.data.procurement_owner_id } }, select: { id: true } });
     if (!member) return reply.code(400).send({ error: "The default buyer must be on this project" });
+  }
+  if (parsed.data.po_approval_limit !== undefined && !context.companyAdmin) {
+    const current = await db.projectSettings.findUnique({ where: { project_id: context.projectId }, select: { po_approval_limit: true } });
+    if ((current?.po_approval_limit ?? null) !== parsed.data.po_approval_limit) return reply.code(403).send({ error: "Only a company admin can change the purchase order approval limit" });
   }
   return db.projectSettings.upsert({
     where: { project_id: context.projectId },

@@ -1,7 +1,7 @@
 import { Fragment, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, Boxes, ChartBar, Check, ChevronDown, ChevronRight, ClipboardList, Clock, Copy, Eye, FileSpreadsheet, FileText, GitBranch, History, Layers, Lock, Map, Network, Package, Paperclip, Plus, ShieldCheck, Wrench } from "lucide-react";
-import { api, ApiError, type Row as BoqRow, type ActivityRecord, type TreeRecord, type WbsDetail, type WbsHistoryEvent, type WbsImpact, type WbsLink, type WbsProgress, LINK_TYPE_LABELS, PROGRESS_METHOD_LABELS } from "../../lib/api";
-import { Dialog, Empty, FormTabs, MetricCompact, ModuleFrame, Req, Notice, RowsTable, rowButton, Pagination, Panel, Pill, ProgressBar, iconButtonClass, Select, TableToolbar, TabBar, day, inputClass, labelClass, linkButtonClass, money, num, secondaryButtonClass, takeRemembered, tdClass, text, thClass, useAction, useLoader, usePage } from "./modules/components";
+import { api, ApiError, type Row as BoqRow, type ActivityRecord, type MaterialPlan, type MaterialPlanLine, type TreeRecord, type WbsDetail, type WbsHistoryEvent, type WbsImpact, type WbsLink, type WbsProgress, LINK_TYPE_LABELS, PROGRESS_METHOD_LABELS } from "../../lib/api";
+import { Dialog, Empty, FormTabs, MetricCompact, ModuleFrame, Req, Notice, RowsTable, rowButton, Pagination, Panel, Pill, ProgressBar, iconButtonClass, Select, TableToolbar, TabBar, day, inputClass, labelClass, linkButtonClass, money, num, remember, secondaryButtonClass, takeRemembered, tdClass, text, thClass, useAction, useLoader, usePage } from "./modules/components";
 import { allowedTabs, featureCatalog } from "./modules/features";
 import { useRefs, type Refs } from "./modules/refs";
 import { ImportPage, findBy, toDate, toNumber, type ImportRow } from "./modules/importer";
@@ -70,7 +70,7 @@ export function WbsWorkPackages({ projectLabel, selectedProjectId, can, onNaviga
   const allowed = allowedTabs("WBS & Work Packages", can) as Mode[];
   const mode: Mode = allowed.includes(savedMode) ? savedMode : allowed[0] ?? "WBS";
   const boqRefs = useRefs(selectedProjectId, mode === "BOQ" ? ["units", "cost-codes", "wbs"] : []);
-  const [open, setOpen] = useState<{ id: string; section?: string } | null>(null);
+  const [open, setOpen] = useState<{ id: string; section?: string } | null>(() => { const id = takeRemembered("wbs.open"); return id ? { id, section: "materials" } : null; });
   const [adding, setAdding] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
@@ -140,6 +140,16 @@ function Tree({ mode, projectId, can, onNavigate, onAddActivity, onOpen }: { mod
   const [starting, setStarting] = useState<StarterList | null>(null);
   const activities = useLoader(() => mode === "WBS" ? api.listActivities(projectId) : Promise.resolve([] as ActivityRecord[]), [projectId, mode], [] as ActivityRecord[]);
   const loose = { ...activities, data: activities.data.filter((item) => !item.wbs_node_id && item.status !== "Cancelled") };
+  const seesMaterials = mode === "WBS" && (can("material_requirements.view") || can("material_order_plan.view"));
+  const plan = useLoader(() => seesMaterials ? api.getMaterialPlan(projectId).catch(() => null) : Promise.resolve(null), [projectId, seesMaterials], null as MaterialPlan | null);
+  const boqItems = useLoader(() => seesMaterials && can("boq.view") ? api.listBoq(projectId).catch(() => [] as BoqRow[]) : Promise.resolve([] as BoqRow[]), [projectId, seesMaterials], [] as BoqRow[]);
+  const nodeOfActivity = new globalThis.Map(activities.data.map((item) => [item.id, item.wbs_node_id]));
+  const nodeOfBoq = new globalThis.Map(boqItems.data.map((item) => [String(item.id), item.wbs_node_id ? String(item.wbs_node_id) : null]));
+  const materialsUnder = (row: Row) => (plan.data?.lines ?? []).filter((line) => {
+    const node = (line.activity_id ? nodeOfActivity.get(line.activity_id) : null) ?? (line.boq_item_id ? nodeOfBoq.get(line.boq_item_id) : null);
+    const path = node ? pathOf.get(node) : undefined;
+    return path === row.path || Boolean(path?.startsWith(`${row.path}.`));
+  });
   const [showing, setShowing] = useState<Set<string>>(new Set());
   const permission = mode === "WBS" ? "wbs_nodes" : "locations";
   const all = ordered(list.data);
@@ -238,13 +248,13 @@ function Tree({ mode, projectId, can, onNavigate, onAddActivity, onOpen }: { mod
           : <span className="w-9 shrink-0" />}
         <button type="button" onClick={() => openRow(row)} className="grid min-w-0 flex-1 gap-1 text-left">
           <span><strong className="text-sm text-blue-700">{row.code}</strong> <span className={`text-base text-slate-900 ${row.type === "phase" ? "font-bold" : "font-semibold"} ${row.status === "Cancelled" ? "line-through" : ""}`}>{row.name}</span></span>
-          <span className="text-xs text-slate-600">{typeLabel(mode, row.type)}{mode === "WBS" && (row.activities_total ?? 0) > 0 ? ` · ${num(row.activities_total)} activities` : ""}</span>
+          <span className="text-xs text-slate-600">{typeLabel(mode, row.type)}{mode === "WBS" && (row.activities_total ?? 0) > 0 ? ` · ${num(row.activities_total)} activities` : ""}{seesMaterials && (() => { const lines = materialsUnder(row); const short = lines.filter(needsOrdering).length; return lines.length ? <span className={short ? "font-semibold text-red-700" : ""}> · {new Set(lines.map((line) => line.material_id)).size} materials{short ? `, ${short} to order` : ""}</span> : null; })()}</span>
           {mode === "WBS" && row.progress_percent !== null && row.progress_percent !== undefined && <Progress value={row.progress_percent} />}
         </button>
         {mode === "WBS" && row.status && <Pill tone={statusTone(row.status)}>{row.status}</Pill>}
       </li>)}</ul>}
       {rows.length === 0 ? <Empty>{list.loading ? "Loading…" : filtering ? "No items match." : mode === "WBS" ? "No work packages yet. Use a ready-made list above, bring them in from Excel, or add a phase such as Substructure." : "No locations yet. Start with a block or building."}</Empty> : <div className="hidden overflow-x-auto md:block"><table className="w-full min-w-[960px] text-left">
-        <thead><tr>{["Code / name", "Type", ...(mode === "WBS" ? ["Locations", "Planned", "Activities", "Progress", "Status"] : []), "Actions"].map((heading, index) => <th key={index} className={`${thClass} ${heading === "Actions" ? "text-right" : ""}`}>{heading}</th>)}</tr></thead>
+        <thead><tr>{["Code / name", "Type", ...(mode === "WBS" ? ["Locations", "Planned", "Activities", ...(seesMaterials ? ["Materials"] : []), "Progress", "Status"] : []), "Actions"].map((heading, index) => <th key={index} className={`${thClass} ${heading === "Actions" ? "text-right" : ""}`}>{heading}</th>)}</tr></thead>
         <tbody>{pageRows.map((row) => <Fragment key={row.id}><tr onClick={() => openRow(row)} title="Open" className={`cursor-pointer border-t border-slate-100 hover:bg-blue-50/60 ${row.status === "Cancelled" ? "opacity-60" : ""}`}>
           <td className={tdClass}><div style={{ paddingLeft: filtering ? 0 : row.depth * 20 }} className="flex items-center gap-2">
             {!filtering && (row.hasChildren
@@ -268,6 +278,16 @@ function Tree({ mode, projectId, can, onNavigate, onAddActivity, onOpen }: { mod
                   {row.hasChildren && (row.activities ?? 0) > 0 && <small className="block text-xs text-amber-700">{row.activities} directly under {row.type === "phase" ? "the phase" : "this item"}</small>}
                 </span>
               : can("schedule_activities.create") && row.status !== "Cancelled" && row.type !== "phase" ? <button type="button" className="inline-flex min-h-9 items-center gap-1 text-sm font-semibold text-slate-600 hover:text-blue-700" onClick={(event) => { event.stopPropagation(); onAddActivity(row.id); }}><Plus size={14} />Add activity</button> : <span className="text-sm text-slate-500">0</span>}</td>
+            {seesMaterials && <td className={tdClass}>{(() => {
+              const lines = materialsUnder(row);
+              if (lines.length === 0) return <span className="text-sm text-slate-500">—</span>;
+              const kinds = new Set(lines.map((line) => line.material_id)).size;
+              const short = lines.filter(needsOrdering).length;
+              return <button type="button" title="See what this needs" className="text-left" onClick={(event) => { event.stopPropagation(); onOpen(row.id, "materials"); }}>
+                <span className="inline-flex items-center gap-1 whitespace-nowrap font-semibold text-blue-700 hover:underline"><Boxes size={13} />{num(kinds)} material{kinds === 1 ? "" : "s"}</span>
+                {short > 0 ? <small className="block text-xs font-semibold text-red-700">{short} to order</small> : <small className="block text-xs text-emerald-700">nothing to order</small>}
+              </button>;
+            })()}</td>}
             <td className={tdClass}>{row.progress_percent === null || row.progress_percent === undefined ? <Progress value={null} /> : <button type="button" title="See how this is calculated" className="w-full text-left" onClick={(event) => { event.stopPropagation(); onOpen(row.id, "progress"); }}><Progress value={row.progress_percent} /></button>}</td>
             <td className={tdClass}>{row.status ? <span title={statusTitle(row)}><Pill tone={statusTone(row.status)}>{row.status}</Pill></span> : "—"}</td>
           </>}
@@ -278,7 +298,7 @@ function Tree({ mode, projectId, can, onNavigate, onAddActivity, onOpen }: { mod
           </div></td>
         </tr>
         {mode === "WBS" && showing.has(row.id) && direct.has(row.id) && <tr className="bg-slate-50/60">
-          <td colSpan={8} className="px-3 pb-3 pt-1"><div style={{ paddingLeft: filtering ? 0 : row.depth * 20 + 22 }}><ActivitySequence activities={direct.get(row.id)!} /></div></td>
+          <td colSpan={9} className="px-3 pb-3 pt-1"><div style={{ paddingLeft: filtering ? 0 : row.depth * 20 + 22 }}><ActivitySequence activities={direct.get(row.id)!} /></div></td>
         </tr>}
         </Fragment>)}</tbody>
       </table></div>}
@@ -651,8 +671,8 @@ function WbsDetailView({ projectId, id, section, can, onNavigate, onAddActivity,
         {expanded.isOpen(activity.id) && <tr><td colSpan={7} className="px-3 pb-3"><BlockerList row={activity} /></td></tr>}
         </Fragment>)}</tbody></table></div>}
     </Panel></div> },
-    { label: "Materials", count: toOrder, alert: true, content: <div id="wbs-materials"><Panel title={`Materials · ${num(toOrder)} to order`} icon={Boxes}>
-      {related.materials.length === 0 ? <Empty>No material requirements for this package's activities or BOQ items. Add them in Materials → What to order.</Empty> : <div className="overflow-x-auto"><table className="w-full min-w-[860px] text-left">
+    { label: "Materials", count: new Set(related.materials.map((line) => line.material_id)).size, alert: toOrder > 0, content: <div id="wbs-materials" className="grid gap-4"><MaterialNeeds lines={related.materials} can={can} onGo={(tab) => { remember("tab.materials", tab); onNavigate("Materials & Procurement"); }} />
+      {related.materials.length > 0 && <Panel title="By activity" icon={ClipboardList}><div className="overflow-x-auto"><table className="w-full min-w-[860px] text-left">
         <thead><tr>{["Status", "Material", "For", "Required", "Short", "Need by", "Order by", "Delivery"].map((heading) => <th key={heading} className={thClass}>{heading}</th>)}</tr></thead>
         <tbody>{related.materials.map((line) => <tr key={line.id} className="border-t border-slate-100">
           <td className={tdClass}><span title={materialAlertHelp[line.status]}><Pill tone={materialAlertTone[line.status]}>{line.status}</Pill></span></td>
@@ -663,8 +683,8 @@ function WbsDetailView({ projectId, id, section, can, onNavigate, onAddActivity,
           <td className={tdClass}>{day(line.need_by)}</td>
           <td className={tdClass}>{line.short_qty > 0 && line.order_by ? <span className={needsOrdering(line) ? "font-semibold text-red-700" : ""}>{day(line.order_by)}</span> : "—"}</td>
           <td className={tdClass}>{line.arrives ? day(line.arrives) : "—"}</td>
-        </tr>)}</tbody></table></div>}
-    </Panel></div> },
+        </tr>)}</tbody></table></div>
+    </Panel>}</div> },
     { label: "Work orders", count: workOrders, content: <div id="wbs-work-orders"><Panel title="Work orders" icon={Wrench}>
         {related.work_order_list.length === 0 ? <Empty>No work orders linked.</Empty> : <ul className="grid divide-y divide-slate-100">{related.work_order_list.map((order) => {
           const activity = order.activity_id ? activityById.get(order.activity_id) : undefined;
@@ -721,6 +741,41 @@ const readinessSummary = [
   { state: "Waiting for predecessor", label: "waiting for earlier work", tone: "amber" }, { state: "Waiting for material", label: "waiting for material", tone: "amber" },
   { state: "Waiting for approval", label: "waiting for approval", tone: "amber" }
 ];
+
+const alertRank = (status: MaterialPlanLine["status"]) => ["Too late", "Overdue", "Order now", "Delivery late", "Order soon", "No date", "Not due yet", "Requested", "On order", "Covered"].indexOf(status);
+
+function MaterialNeeds({ lines, can, onGo }: { lines: MaterialPlanLine[]; can: Can; onGo: (tab: string) => void }) {
+  const byMaterial = new globalThis.Map<string, { name: string; code: string; unit: string | null; qty: number; covered: number; requested: number; short: number; needBy: string | null; status: MaterialPlanLine["status"]; supplier: string | null }>();
+  for (const line of lines) {
+    const item = byMaterial.get(line.material_id) ?? { name: line.material_name, code: line.material_code, unit: line.unit_code, qty: 0, covered: 0, requested: 0, short: 0, needBy: null, status: line.status, supplier: line.supplier_name };
+    item.qty += Number(line.qty); item.covered += Number(line.covered_qty ?? 0); item.requested += Number(line.requested_qty ?? 0); item.short += Number(line.short_qty ?? 0);
+    if (line.need_by && (!item.needBy || line.need_by < item.needBy)) item.needBy = line.need_by;
+    if (alertRank(line.status) < alertRank(item.status)) item.status = line.status;
+    byMaterial.set(line.material_id, item);
+  }
+  const items = [...byMaterial.values()].sort((a, b) => alertRank(a.status) - alertRank(b.status) || a.name.localeCompare(b.name));
+  const short = items.filter((item) => item.short > 0).length;
+  const canOrder = can("requisitions.create");
+  return <Panel title="What this package needs" icon={Boxes} action={canOrder && short > 0 ? `Order what is short · ${short}` : can("material_requirements.create") ? "Add a material need" : undefined} onAction={() => onGo("Requirements")} primaryAction>
+    {items.length === 0 ? <Empty>No materials listed for this package yet. Use Add a material need, or add them in Materials → What to order.</Empty> : <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left">
+      <thead><tr>{["Material", "Needed", "Have or on order", "Asked for", "Still to order", "First needed", "Status"].map((heading) => <th key={heading} className={thClass}>{heading}</th>)}</tr></thead>
+      <tbody>{items.map((item) => <tr key={item.code} className="border-t border-slate-100">
+        <td className={tdClass}><button type="button" className="text-left font-semibold text-blue-700 hover:underline" title="Open in Materials" onClick={() => onGo("Requirements")}>{item.name}</button><small className="block text-xs text-slate-500">{item.code}{item.supplier ? ` · ${item.supplier}` : ""}</small></td>
+        <td className={tdClass}><strong>{num(item.qty)}</strong> {item.unit ?? ""}</td>
+        <td className={tdClass}>{item.covered > 0 ? `${num(item.covered)} ${item.unit ?? ""}` : "—"}</td>
+        <td className={tdClass}>{item.requested > 0 ? <button type="button" className="text-blue-700 hover:underline" onClick={() => onGo("Requisitions")}>{num(item.requested)} {item.unit ?? ""}</button> : "—"}</td>
+        <td className={tdClass}>{item.short > 0 ? <strong className="text-red-700">{num(item.short)} {item.unit ?? ""}</strong> : <span className="text-emerald-700">None</span>}</td>
+        <td className={tdClass}>{day(item.needBy)}</td>
+        <td className={tdClass}><span title={materialAlertHelp[item.status]}><Pill tone={materialAlertTone[item.status]}>{item.status}</Pill></span></td>
+      </tr>)}</tbody></table></div>}
+    {items.length > 0 && <div className="flex flex-wrap gap-x-5 gap-y-1 border-t border-slate-100 px-4 py-3 text-sm">
+      <button type="button" className={linkButtonClass} onClick={() => onGo("Requirements")}>Order plan</button>
+      {can("requisitions.view") && <button type="button" className={linkButtonClass} onClick={() => onGo("Requisitions")}>Requests</button>}
+      {can("purchase_orders.view") && <button type="button" className={linkButtonClass} onClick={() => onGo("Purchase orders")}>Purchase orders</button>}
+      {can("stock.view") && <button type="button" className={linkButtonClass} onClick={() => onGo("Stock")}>Stock in store</button>}
+    </div>}
+  </Panel>;
+}
 
 function ReadinessPanel({ node }: { node: WbsDetail }) {
   const related = node.related;

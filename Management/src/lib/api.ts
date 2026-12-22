@@ -87,6 +87,7 @@ export interface ProjectSettings {
   procurement_owner_id: string | null;
   auto_draft_requisitions: boolean;
   receipt_tolerance_pct: number;
+  po_approval_limit: number | null;
   delivery_address: string;
   delivery_hours: string;
   site_contact_name: string;
@@ -96,7 +97,7 @@ export interface ProjectSettings {
   updated_at: string | null;
 }
 
-export type ProjectSettingsInput = Pick<ProjectSettings, "name" | "timezone" | "currency" | "notes" | "wbs_max_depth" | "work_days" | "progress_method" | "material_buffer_days" | "approval_days" | "quote_days" | "escalate_pm_days" | "escalate_director_days" | "procurement_owner_id" | "auto_draft_requisitions" | "receipt_tolerance_pct" | "delivery_address" | "delivery_hours" | "site_contact_name" | "site_contact_phone">;
+export type ProjectSettingsInput = Pick<ProjectSettings, "name" | "timezone" | "currency" | "notes" | "wbs_max_depth" | "work_days" | "progress_method" | "material_buffer_days" | "approval_days" | "quote_days" | "escalate_pm_days" | "escalate_director_days" | "procurement_owner_id" | "auto_draft_requisitions" | "receipt_tolerance_pct" | "po_approval_limit" | "delivery_address" | "delivery_hours" | "site_contact_name" | "site_contact_phone">;
 
 export interface StoreInput {
   name: string;
@@ -263,7 +264,7 @@ export type MaterialAlert = "Covered" | "On order" | "Requested" | "Delivery lat
 export interface MaterialPlanLine {
   id: string; material_id: string; material_code: string; material_name: string; unit_code: string | null; lead_time_days: number; supplier_name: string | null;
   qty: number; covered_qty: number; requested_qty: number; short_qty: number; need_by: string | null; order_by: string | null; approve_by: string | null; request_by: string | null; arrives: string | null; status: MaterialAlert;
-  activity_id: string | null; activity_code: string | null; activity_title: string | null; activity_status: string | null; boq_item_no: string | null;
+  activity_id: string | null; activity_code: string | null; activity_title: string | null; activity_status: string | null; boq_item_id?: string | null; boq_item_no: string | null; wbs_node_id?: string | null; wbs_code?: string | null; wbs_name?: string | null;
   category: string; owner_id: string | null; owner_name: string | null; owner_source: "line" | "category" | "project" | null;
 }
 export interface ReorderLine {
@@ -281,6 +282,21 @@ export interface ProcurementActionItem {
 export interface ProcurementOwners {
   categories: Array<{ category: string; user_id: string | null; user_name: string | null }>;
   members: Array<{ user_id: string; name: string; role_name: string | null }>;
+}
+export interface InvoiceOrderLine { id: string; material: string; unit: string | null; ordered: number; rate: number; received: number; billed_before: number }
+export interface ChangeableLine { id: string; material: string; unit: string | null; qty: number; rate: number; agreed_rate: number | null; kept: number; cancelled: number; returned_for_credit: number }
+export interface ReturnableLine { id: string; material_id: string; material: string; unit: string | null; rate: number; kept: number; awaiting_replacement: number; billed: number; credited: number; on_hand: number; unit_cost: number }
+export interface PoApprovalCheck {
+  total: number;
+  limit: number | null;
+  has_budget: boolean;
+  over_limit: boolean;
+  over_budget: boolean;
+  needs_director: boolean;
+  can_approve: boolean;
+  reasons: string[];
+  codes: Array<{ cost_code_id: string | null; code: string | null; name: string | null; budget: number; committed: number; actual: number; this_po: number; left: number; left_after: number; over: boolean }>;
+  price_rises: Array<{ line_id: string; material: string; rate: number; agreed_rate: number | null; price_note: string }>;
 }
 export interface SupplierMaterial { supplier_id: string; material_id: string; lead_time_days: number; rate: number | null; preferred: boolean; supplier_name: string }
 export interface ReadinessBlocker { kind: "predecessor" | "gap" | "material" | "approval"; text: string; until?: string }
@@ -865,8 +881,35 @@ export const api = {
   listPurchaseOrderLines: (projectId: string, poId: string) => request<Array<Record<string, unknown>>>(`/resources/projects/${projectId}/purchase-orders/${poId}/lines`),
   createPurchaseOrderLine: (projectId: string, poId: string, input: Record<string, unknown>) =>
     request<Record<string, unknown>>(`/resources/projects/${projectId}/purchase-orders/${poId}/lines`, { method: "POST", body: JSON.stringify(input) }),
-  approvePurchaseOrder: (projectId: string, poId: string) =>
-    request<Record<string, unknown>>(`/resources/projects/${projectId}/purchase-orders/${poId}/approve`, { method: "POST" }),
+  approvePurchaseOrder: (projectId: string, poId: string, note?: string) =>
+    request<Record<string, unknown>>(`/resources/projects/${projectId}/purchase-orders/${poId}/approve`, { method: "POST", body: JSON.stringify({ note: note || undefined }) }),
+  listSupplierInvoices: (projectId: string) => request<Array<Record<string, unknown>>>(`/resources/projects/${projectId}/supplier-invoices`),
+  listSupplierInvoiceLines: (projectId: string, id: string) => request<Array<Record<string, unknown>>>(`/resources/projects/${projectId}/supplier-invoices/${id}/lines`),
+  listPurchaseOrderToBill: (projectId: string, poId: string) => request<InvoiceOrderLine[]>(`/resources/projects/${projectId}/purchase-orders/${poId}/to-bill`),
+  createSupplierInvoice: (projectId: string, input: { purchase_order_id: string; invoice_date: string; due_date: string | null; tax_amount: number; lines: Array<{ purchase_order_line_id: string; qty: number; rate: number }> }) =>
+    request<{ id: string; status: string }>(`/resources/projects/${projectId}/supplier-invoices`, { method: "POST", body: JSON.stringify(input) }),
+  commandSupplierInvoice: (projectId: string, id: string, command: "recheck" | "approve" | "reject" | "pay", body: { note?: string; paid_on?: string; payment_ref?: string } = {}) =>
+    request<{ id: string; status: string }>(`/resources/projects/${projectId}/supplier-invoices/${id}/${command}`, { method: "POST", body: JSON.stringify(body) }),
+  listSupplierReturns: (projectId: string) => request<Row[]>(`/resources/projects/${projectId}/supplier-returns`),
+  listSupplierReturnLines: (projectId: string, id: string) => request<Row[]>(`/resources/projects/${projectId}/supplier-returns/${id}/lines`),
+  listReturnable: (projectId: string, poId: string, storeId?: string) =>
+    request<{ store_id: string | null; lines: ReturnableLine[] }>(`/resources/projects/${projectId}/purchase-orders/${poId}/returnable${storeId ? `?store_id=${storeId}` : ""}`),
+  createSupplierReturn: (projectId: string, input: { purchase_order_id: string; store_id: string; return_date: string; reason: string; remedy: "Replace" | "Credit"; lines: Array<{ purchase_order_line_id: string; qty: number }> }) =>
+    request<{ id: string; number: string | null; status: string; credit_expected: number }>(`/resources/projects/${projectId}/supplier-returns`, { method: "POST", body: JSON.stringify(input) }),
+  recordReturnCredit: (projectId: string, id: string, input: { credit_note_date: string; credit_amount: number }) =>
+    request<{ id: string; status: string }>(`/resources/projects/${projectId}/supplier-returns/${id}/credit`, { method: "POST", body: JSON.stringify(input) }),
+  listPoChangeable: (projectId: string, poId: string) => request<ChangeableLine[]>(`/resources/projects/${projectId}/purchase-orders/${poId}/changeable`),
+  listPoRevisions: (projectId: string, poId: string) => request<Row[]>(`/resources/projects/${projectId}/purchase-orders/${poId}/revisions`),
+  changePurchaseOrder: (projectId: string, poId: string, input: { reason: string; required_date?: string | null; lines: Array<{ id: string; qty: number; rate: number }> }) =>
+    request<{ id: string; revision: number; needs_approval: boolean; price_rises: string[] }>(`/resources/projects/${projectId}/purchase-orders/${poId}/change`, { method: "POST", body: JSON.stringify(input) }),
+  getPoEmailRecipients: (projectId: string, poId: string) =>
+    request<{ to: string[]; me: string | null; supplier_name: string | null }>(`/resources/projects/${projectId}/purchase-orders/${poId}/email-recipients`),
+  emailPurchaseOrder: (projectId: string, poId: string, input: { message?: string; copy_me?: boolean }) =>
+    request<{ id: string; emailed_to: string; revision: number }>(`/resources/projects/${projectId}/purchase-orders/${poId}/email`, { method: "POST", body: JSON.stringify(input) }),
+  cancelPurchaseOrder: (projectId: string, poId: string, reason: string) =>
+    request<{ id: string; status: string }>(`/resources/projects/${projectId}/purchase-orders/${poId}/cancel`, { method: "POST", body: JSON.stringify({ reason }) }),
+  getSupplierScorecard: (projectId: string) => request<Row[]>(`/resources/projects/${projectId}/supplier-scorecard`),
+  getPoApprovalCheck: (projectId: string, poId: string) => request<PoApprovalCheck>(`/resources/projects/${projectId}/purchase-orders/${poId}/approval-check`),
   listStores: (projectId: string) => request<Array<Record<string, unknown>>>(`/resources/projects/${projectId}/stores`),
   createStore: (projectId: string, input: StoreInput) =>
     request<Record<string, unknown>>(`/resources/projects/${projectId}/stores`, { method: "POST", body: JSON.stringify(input) }),

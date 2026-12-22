@@ -1,15 +1,17 @@
 import { z } from "zod";
-import { daysLate, isSnoozed, loadProcurementActions, Prisma, resolveProjectPermission, snoozeLimit, STAGE_LABELS, todayUtc, type LiveAction, type ProjectContext, type Service } from "@cems/shared";
+import { daysLate, DIRECTOR_PERMISSION, isSnoozed, loadProcurementActions, Prisma, resolveProjectPermission, snoozeLimit, STAGE_LABELS, todayUtc, type LiveAction, type ProjectContext, type Service } from "@cems/shared";
 
 const ESCALATION_PERMISSION = "procurement_escalations.view";
 
 function holds(context: ProjectContext, permission: string) {
+  if (permission === DIRECTOR_PERMISSION) return context.companyAdmin;
   return context.companyAdmin || resolveProjectPermission(permission as `${string}.view`, context.permissions, context.role, context.roleId === null);
 }
 
 function relevance(context: ProjectContext, action: LiveAction) {
   const mine = action.owner_ids.length ? action.owner_ids.includes(context.userId) : holds(context, action.permission);
-  const escalated = !mine && ((action.level >= 1 && holds(context, ESCALATION_PERMISSION)) || (action.level >= 2 && context.companyAdmin));
+  const toPm = action.permission !== DIRECTOR_PERMISSION && action.level >= 1 && holds(context, ESCALATION_PERMISSION);
+  const escalated = !mine && (toPm || (action.level >= 2 && context.companyAdmin));
   return { mine, escalated };
 }
 
