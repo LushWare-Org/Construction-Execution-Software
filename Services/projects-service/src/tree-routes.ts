@@ -8,19 +8,16 @@ const optionalDate = z.iso.date().nullable().optional();
 
 const locationSchema = z.object({
   parent_id: z.uuid().nullable().optional(),
-  code: z.string().trim().regex(/^[A-Za-z0-9_-]+$/).max(100),
   name: z.string().trim().min(1).max(200),
   type: z.enum(["site", "building", "level", "zone"])
 });
 const locationPatchSchema = locationSchema.partial().refine((value) => Object.keys(value).length > 0, "Provide at least one field to update");
 
-const wbsCodeSchema = z.string().trim().max(100).regex(/^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/, "Code may use letters, numbers, - _ and dots between parts");
 const wbsBaseSchema = z.object({
   parent_id: z.uuid().nullable().optional(),
   location_ids: z.array(z.uuid()).max(100).optional(),
   responsible_user_id: z.uuid().nullable().optional(),
   responsible_department: z.string().trim().max(200).nullable().optional(),
-  code: wbsCodeSchema.or(z.literal("")).optional(),
   name: z.string().trim().min(1).max(200),
   type: z.enum(["phase", "package", "subpackage", "area"]),
   description: z.string().trim().max(4000).optional(),
@@ -287,7 +284,7 @@ export function registerTreeRoutes(service: Service) {
     if (!parsed.success) return reply.code(400).send({ error: "Invalid location", details: z.flattenError(parsed.error) });
     const rows = await db.$queryRaw<Array<Record<string, unknown>>>(Prisma.sql`
       insert into public.locations (project_id, parent_id, code, name, type)
-      values (${context.projectId}::uuid, ${parsed.data.parent_id ?? null}::uuid, ${parsed.data.code}, ${parsed.data.name}, ${parsed.data.type})
+      values (${context.projectId}::uuid, ${parsed.data.parent_id ?? null}::uuid, '', ${parsed.data.name}, ${parsed.data.type})
       returning id, project_id, parent_id, code, name, type, path::text as path, created_at, updated_at
     `);
     return reply.code(201).send(rows[0]);
@@ -510,7 +507,7 @@ export function registerTreeRoutes(service: Service) {
       if ((parent?.depth ?? 0) + 1 > limit) throw new WbsError(400, `This project allows at most ${limit} WBS levels`);
       await checkLocations(tx, context.projectId, input.location_ids ?? []);
       const codes = await projectCodes(tx, context.projectId);
-      const code = input.code || nextWbsCode(parent?.code ?? null, codes);
+      const code = nextWbsCode(parent?.code ?? null, codes);
       if (codes.has(code)) throw new WbsError(409, `WBS code ${code} is already used in this project`);
       const fields = wbsFields(input);
       const rows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
@@ -540,7 +537,7 @@ export function registerTreeRoutes(service: Service) {
       if (!node) throw new WbsError(404, "WBS item not found");
       const before = (await auditSnapshot(tx, node.id))!;
       const moving = input.parent_id !== undefined && (input.parent_id ?? null) !== node.parent_id;
-      const code = input.code || node.code;
+      const code = node.code;
       if (moving) {
         const parent = input.parent_id ? await nodeInfo(tx, context.projectId, input.parent_id) : null;
         if (input.parent_id && !parent) throw new WbsError(400, "Parent WBS item not found");

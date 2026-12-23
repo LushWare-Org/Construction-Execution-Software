@@ -1,15 +1,16 @@
 import { useState, type FormEvent } from "react";
-import { AlertTriangle, CircleDollarSign, Download, FileSpreadsheet, HandCoins, Landmark, ReceiptText, Wallet } from "lucide-react";
+import { AlertTriangle, CircleDollarSign, FileSpreadsheet, HandCoins, Landmark, ReceiptText, Wallet } from "lucide-react";
 import { api, type Row } from "../../lib/api";
+import { allowedTabs } from "./modules/features";
 import {
   Dialog, Empty, FilterChips, Hint, HelpTip, MetricCompact, ModuleFrame, FieldGroup, Req, Notice, Panel, Pill, ProgressBar, RowsTable, Select, TabBar, SearchToolbar,
-  dangerButtonClass, day, inputClass, labelClass, money, num, secondaryButtonClass, takeRemembered, tdClass, text, today, useAction, useLoader, type Column } from "./modules/components";
+  dangerButtonClass, day, inputClass, labelClass, money, num, remember, secondaryButtonClass, takeRemembered, tdClass, text, today, useAction, useLoader, type Column } from "./modules/components";
 import { ImportPage, findBy, toNumber, type ImportRow } from "./modules/importer";
 import { useRefs, type Refs } from "./modules/refs";
 import type { Can, ModulePageProps } from "./modules/types";
 
 const categories = ["Labour", "Materials", "Equipment", "Subcontract", "Overheads"];
-const categoryLabel: Record<string, string> = { Labour: "Labour", Materials: "Materials", Equipment: "Machines (plant)", Subcontract: "Subcontract", Overheads: "Overheads" };
+const categoryLabel: Record<string, string> = { Labour: "Labour", Materials: "Materials", Equipment: "Machines & equipment", Subcontract: "Subcontract", Overheads: "Overheads" };
 const categoryOptions = categories.map((value) => ({ value, label: categoryLabel[value] }));
 const sourceLabels: Record<string, string> = {
   daily_log: "Daily report", daily_log_reversal: "Daily report reopened", stock_issue: "Material used from store", stock_return: "Material returned to store",
@@ -23,10 +24,10 @@ const tabPromised = "Money promised";
 const tabSpent = "Money spent";
 const tabRates = "Rates";
 
-export function CostControl({ projectLabel, selectedProjectId, can }: ModulePageProps) {
-  const tabs = [tabOverview, tabBudget, tabPromised, tabSpent, ...(can("labour_rates.view") || can("equipment_rates.view") ? [tabRates] : [])];
+export function CostControl({ projectLabel, selectedProjectId, can, onNavigate }: ModulePageProps) {
+  const tabs = allowedTabs("Cost Control", can);
   const [savedTab, setTab] = useState(() => takeRemembered("tab.cost") ?? tabOverview);
-  const tab = tabs.includes(savedTab) ? savedTab : tabOverview;
+  const tab = tabs.includes(savedTab) ? savedTab : tabs[0];
   const refs = useRefs(selectedProjectId, ["cost-codes", "wbs", "workers", "trades", "equipment"]);
   const props = { projectId: selectedProjectId, can, refs, go: setTab };
   return <ModuleFrame title="Costs & budget" description="How much was planned, how much is promised to suppliers, and how much has been spent." projectLabel={projectLabel}>
@@ -36,7 +37,7 @@ export function CostControl({ projectLabel, selectedProjectId, can }: ModulePage
       {tab === tabBudget && <BudgetTab {...props} />}
       {tab === tabPromised && <PromisedTab {...props} />}
       {tab === tabSpent && <SpentTab {...props} />}
-      {tab === tabRates && <RatesTab {...props} />}
+      {tab === tabRates && <RatesTab {...props} onMaterialPrices={() => { remember("tab.setup", "All lists"); remember("setup.list", "materials"); onNavigate("Company & Project Setup"); }} />}
     </>}
   </ModuleFrame>;
 }
@@ -85,9 +86,8 @@ function OverviewTab({ projectId, can, go }: TabProps) {
       {noBudget.length > 0 && <p>Spending with no budget: {noBudget.map((row) => text(row.code)).join(", ")}. <button type="button" className="font-semibold underline" onClick={() => go(tabBudget)}>Add a budget</button></p>}
       {unpriced.data.length > 0 && <p>{num(unpriced.data.length)} approved labour or machine line{unpriced.data.length === 1 ? " has" : "s have"} no cost because no rate was set. <button type="button" className="font-semibold underline" onClick={() => go(tabRates)}>Fix in Rates</button></p>}
     </section>}
-    <Panel title="By cost code" icon={CircleDollarSign}>
+    <Panel title="By cost code" icon={CircleDollarSign} download={`/api/cost/projects/${projectId}/cost-report/export.csv`}>
       <RowsTable rows={report.data} columns={columns} footer={footer} empty={report.loading ? "Loading…" : "No budget or cost yet. Start by entering the budget."} />
-      <div className="flex justify-end border-t border-slate-100 p-3"><a href={`/api/cost/projects/${projectId}/cost-report/export.csv`} className={secondaryButtonClass}><Download size={16} />Download for Excel</a></div>
     </Panel>
   </div>;
 }
@@ -167,7 +167,7 @@ function BudgetImport({ projectId, refs, onClose, onDone }: { projectId: string;
   return <ImportPage title="Add budget lines from Excel" fileName="budget.csv" onClose={onClose} onDone={onDone}
     intro="Bring in the whole budget at once. Each row is one budget line."
     fields={[
-      { key: "cost_code", label: "Cost code", required: true, example: "03-200", help: "must already be in Company setup → Cost codes" },
+      { key: "cost_code", label: "Cost code", required: true, example: "03-200", help: "must already be in Company lists → Cost codes" },
       { key: "category", label: "Type of cost", required: true, example: "Materials", help: "Labour, Materials, Machines, Subcontract or Overheads" },
       { key: "amount", label: "Amount", required: true, example: "250000" },
       { key: "wbs_code", label: "Work package code", example: "1.2", help: "leave empty for the whole project" },
@@ -209,7 +209,7 @@ function SpentTab({ projectId }: TabProps) {
   const shown = rows.data.filter((row) => !category || row.category === category);
   const total = shown.reduce((sum, row) => sum + Number(row.amount), 0);
   const counts = (value: string) => rows.data.filter((row) => row.category === value).length;
-  return <Panel title={`Money spent · ${money(total)}`} icon={ReceiptText}>
+  return <Panel title={`Money spent · ${money(total)}`} icon={ReceiptText} download={`/api/cost/projects/${projectId}/cost-ledger/export.csv`}>
     <div className="grid gap-3 p-4">
       <div className="flex items-start gap-2 text-sm text-slate-600">Every cost booked to this project, newest first.<HelpTip>Costs are added for you: labour and machine hours when a daily report is approved, materials when they are used from the store, and subcontract claims when they are approved.</HelpTip></div>
       <FilterChips value={category} onChange={setCategory} options={[{ value: "", label: "All", count: rows.data.length }, ...categoryOptions.map((option) => ({ ...option, count: counts(option.value) })).filter((option) => option.count > 0)]} />
@@ -224,11 +224,10 @@ function SpentTab({ projectId }: TabProps) {
       { label: "Rate", right: true, render: (row) => money(row.rate) },
       { label: "Amount", right: true, render: (row) => <strong className={Number(row.amount) < 0 ? "text-rose-700" : ""}>{money(row.amount)}</strong> }
     ]} />
-    <div className="flex justify-end border-t border-slate-100 p-3"><a href={`/api/cost/projects/${projectId}/cost-ledger/export.csv`} className={secondaryButtonClass}><Download size={16} />Download for Excel</a></div>
   </Panel>;
 }
 
-function RatesTab({ projectId, can, refs }: TabProps) {
+function RatesTab({ projectId, can, refs, onMaterialPrices }: TabProps & { onMaterialPrices: () => void }) {
   const labour = useLoader(() => can("labour_rates.view") ? api.listLabourRates() : Promise.resolve([] as Row[]), [], [] as Row[]);
   const plant = useLoader(() => can("equipment_rates.view") ? api.listEquipmentRates() : Promise.resolve([] as Row[]), [], [] as Row[]);
   const unpriced = useLoader(() => can("cost_items.view") ? api.listUnpricedLines(projectId) : Promise.resolve([] as Row[]), [projectId], [] as Row[]);
@@ -255,6 +254,7 @@ function RatesTab({ projectId, can, refs }: TabProps) {
 
   return <div className="grid gap-4">
     <Notice error={action.error ?? labour.error ?? plant.error ?? unpriced.error} notice={action.notice} onClose={action.clear} />
+    <p className="text-sm text-slate-600">Labour and machine rates are set here. Material prices come from each material's usual supplier: <button type="button" className="font-semibold text-blue-700 hover:underline" onClick={onMaterialPrices}>Company lists → Materials → Suppliers →</button></p>
     {unpriced.data.length > 0 && <Panel title={`Approved hours with no cost (${unpriced.data.length})`} icon={AlertTriangle} action={can("daily_logs.approve") ? "Add the missing costs" : undefined} onAction={() => void postMissing()} primaryAction>
       <div className="px-4 pt-4"><Hint>No rate was set for these hours. Add the rate below, then press "Add the missing costs".</Hint></div>
       <RowsTable rows={unpriced.data} columns={[

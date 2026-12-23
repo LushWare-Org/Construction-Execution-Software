@@ -245,7 +245,8 @@ app.post("/notifications/create", async (request, reply) => {
     entity_id: z.uuid().nullable().optional(),
     title: z.string().trim().min(1).max(300),
     message: z.string().trim().max(5000).nullable().optional(),
-    send_email: z.boolean().optional()
+    send_email: z.boolean().optional(),
+    email: z.object({ subject: z.string().trim().min(1).max(300), text: z.string().max(100_000), html: z.string().max(400_000) }).optional()
   }).safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "Invalid notification" });
   const rows = await db.$queryRaw<Array<Record<string, unknown>>>(Prisma.sql`
@@ -254,20 +255,63 @@ app.post("/notifications/create", async (request, reply) => {
     returning id, user_id, type, entity_type, entity_id, title, message, created_at
   `);
   const notification = rows[0];
+  let email: "sent" | "failed" | "off" = "off";
   if (parsed.data.send_email && mailTransport) {
     const users = await db.$queryRaw<Array<{ email: string }>>(Prisma.sql`select email from public.users where id = ${parsed.data.user_id}::uuid and is_active = true`);
     if (users[0]) {
-      await mailTransport.sendMail({
-        from: process.env.SMTP_FROM ?? "CEMS <noreply@example.com>",
-        to: users[0].email,
-        subject: parsed.data.title,
-        text: parsed.data.message ?? parsed.data.title,
-        html: `<p>${escapeHtml(parsed.data.message ?? parsed.data.title).replaceAll("\n", "<br>")}</p>`
-      });
-      await db.$executeRaw(Prisma.sql`update public.notifications set email_sent_at = now() where id = ${notification.id}::uuid`);
+      try {
+        await mailTransport.sendMail({
+          from: process.env.SMTP_FROM ?? "CEMS <noreply@example.com>",
+          to: users[0].email,
+          subject: parsed.data.email?.subject ?? parsed.data.title,
+          text: parsed.data.email?.text ?? parsed.data.message ?? parsed.data.title,
+          html: parsed.data.email?.html ?? `<p>${escapeHtml(parsed.data.message ?? parsed.data.title).replaceAll("\n", "<br>")}</p>`
+        });
+        await db.$executeRaw(Prisma.sql`update public.notifications set email_sent_at = now() where id = ${notification.id}::uuid`);
+        email = "sent";
+      } catch (error) {
+        request.log.error({ err: error, notification: notification.id }, "Notification email failed");
+        email = "failed";
+      }
     }
   }
-  return reply.code(201).send(notification);
+  return reply.code(201).send({ ...notification, email });
+});
+
+app.post("/internal/send-email", async (request, reply) => {
+  const serviceToken = request.headers["x-service-token"];
+  const expected = process.env.INTERNAL_SERVICE_TOKEN ?? "";
+  if (!expected || typeof serviceToken !== "string" || serviceToken.length !== expected.length || !timingSafeEqual(Buffer.from(serviceToken), Buffer.from(expected))) {
+    return reply.code(403).send({ error: "Only services can send email" });
+  }
+  const parsed = z.object({
+    to: z.array(z.string().trim().email()).min(1).max(10),
+    cc: z.array(z.string().trim().email()).max(10).optional(),
+    reply_to: z.string().trim().email().optional(),
+    subject: z.string().trim().min(1).max(300),
+    text: z.string().max(100_000),
+    html: z.string().max(400_000),
+    attachments: z.array(z.object({ filename: z.string().trim().min(1).max(200), content_base64: z.string().max(10_000_000), content_type: z.string().trim().max(100) })).max(5).optional()
+  }).safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "Invalid email" });
+  if (!mailTransport) return reply.code(503).send({ error: "Email is not set up on this system yet" });
+  try {
+    await mailTransport.sendMail({
+      from: process.env.SMTP_FROM ?? "CEMS <noreply@example.com>",
+      to: parsed.data.to, cc: parsed.data.cc, replyTo: parsed.data.reply_to,
+      subject: parsed.data.subject, text: parsed.data.text, html: parsed.data.html,
+      attachments: parsed.data.attachments?.map((file) => ({ filename: file.filename, content: Buffer.from(file.content_base64, "base64"), contentType: file.content_type }))
+    });
+  } catch (error) {
+    request.log.error({ err: error }, "Email send failed");
+    return reply.code(502).send({ error: "The mail server did not accept the email. Try again, or check the email settings." });
+  }
+  return { status: "sent" };
+});
+
+app.get("/notifications/email-status", async (request, reply) => {
+  if (!request.user?.id) return reply.code(401).send({ error: "Missing user context" });
+  return { configured: smtpConfigured };
 });
 
 app.post("/notifications/:id/read", async (request, reply) => {

@@ -18,7 +18,6 @@ const resourceSchema = z.object({
 }).refine((value) => value.resource_id || value.description, "Choose a resource or describe it");
 
 const baseSchema = z.object({
-  activity_code: z.string().trim().regex(/^[A-Za-z0-9._-]{1,40}$/, "Activity ID may use letters, numbers, . _ -").or(z.literal("")).optional(),
   title: z.string().trim().min(1).max(200),
   description: z.string().trim().max(1000).optional(),
   wbs_node_id: z.uuid({ error: "Choose a WBS work package" }),
@@ -120,6 +119,14 @@ async function saveResources(tx: Tx, projectId: string, activityId: string, reso
       insert into public.activity_resources (project_id, activity_id, resource_type, resource_id, description, quantity, unit)
       values (${projectId}::uuid, ${activityId}::uuid, ${resource.resource_type}, ${resource.resource_id ?? null}::uuid, ${resource.description ?? ""}, ${resource.quantity}, ${resource.unit || null})`);
   }
+  await tx.$executeRaw(Prisma.sql`delete from public.material_requirements where activity_id = ${activityId}::uuid and from_schedule`);
+  await tx.$executeRaw(Prisma.sql`
+    insert into public.material_requirements (project_id, activity_id, material_id, qty, from_schedule)
+    select ${projectId}::uuid, ${activityId}::uuid, resource.resource_id, sum(resource.quantity), true
+    from public.activity_resources resource
+    where resource.activity_id = ${activityId}::uuid and resource.resource_type = 'material' and resource.resource_id is not null
+      and not exists (select 1 from public.material_requirements manual where manual.activity_id = ${activityId}::uuid and manual.material_id = resource.resource_id)
+    group by resource.resource_id`);
 }
 
 const auditKeys = ["activity_code", "title", "description", "wbs_node_id", "location_id", "start_date", "finish_date", "duration_days", "actual_start", "actual_finish", "percent_complete", "responsible_user_id", "status"] as const;
@@ -247,7 +254,7 @@ export function registerActivityRoutes(service: Service) {
       ready_this_week: { total: readyThisWeek.length, items: readyThisWeek.slice(0, 10).map(item) },
       blocked_this_week: { total: blockedThisWeek.length, items: blockedThisWeek.slice(0, 10).map((row) => ({ ...item(row), readiness: stateOf(row).readiness, reason: stateOf(row).blockers[0]?.text ?? null, ready_from: stateOf(row).ready_from })) },
       recently_unblocked: { total: recent.length, items: recent.slice(0, 10).map((row) => ({ ...item(row), ...unblocked.get(row.id)! })) },
-      materials: { order_now: alerts(["Too late", "Order now"]), delivery_late: alerts(["Delivery late"]), order_soon: alerts(["Order soon"]), no_date: alerts(["No date"]), to_order: alerts(URGENT_MATERIAL_ALERTS) }
+      materials: { order_now: alerts(["Too late", "Overdue", "Order now"]), delivery_late: alerts(["Delivery late"]), order_soon: alerts(["Order soon"]), no_date: alerts(["No date"]), to_order: alerts(URGENT_MATERIAL_ALERTS) }
     };
   });
 
@@ -313,7 +320,7 @@ export function registerActivityRoutes(service: Service) {
       const rows = await tx.$queryRaw<Array<{ id: string; activity_code: string }>>(Prisma.sql`
         insert into public.schedule_activities (project_id, activity_code, title, description, wbs_node_id, location_id, start_date, finish_date, duration_days,
           actual_start, actual_finish, percent_complete, responsible_user_id, status, created_by, updated_by)
-        values (${context.projectId}::uuid, ${input.activity_code || null}, ${input.title}, ${input.description ?? ""}, ${input.wbs_node_id ?? null}::uuid, ${input.location_id ?? null}::uuid,
+        values (${context.projectId}::uuid, ${null}, ${input.title}, ${input.description ?? ""}, ${input.wbs_node_id ?? null}::uuid, ${input.location_id ?? null}::uuid,
           ${start}::date, ${finish}::date, ${input.duration_days}, ${life.actual_start}::date, ${life.actual_finish}::date,
           ${life.status === "Completed" ? 100 : input.percent_complete ?? 0}, ${input.responsible_user_id ?? null}::uuid, ${life.status}, ${context.userId}::uuid, ${context.userId}::uuid)
         returning id, activity_code`);
@@ -367,7 +374,7 @@ export function registerActivityRoutes(service: Service) {
       const percent = workOrders[0].count > 0 ? before.percent_complete : life.status === "Completed" ? 100 : input.percent_complete ?? before.percent_complete;
       await tx.$executeRaw(Prisma.sql`
         update public.schedule_activities set
-          activity_code = ${input.activity_code || String(before.activity_code)}, title = ${input.title ?? String(before.title)},
+          title = ${input.title ?? String(before.title)},
           description = ${input.description ?? String(before.description ?? "")}, wbs_node_id = ${wbsNodeId}::uuid, location_id = ${locationId}::uuid,
           start_date = ${start}::date, finish_date = ${finish}::date, duration_days = ${duration},
           actual_start = ${life.actual_start}::date, actual_finish = ${life.actual_finish}::date, percent_complete = ${percent as number | null},

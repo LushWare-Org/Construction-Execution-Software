@@ -25,10 +25,13 @@ const compatibilityPermissions: Record<ProjectAccess, readonly PermissionKey[]> 
 
 export const PERMISSION_MODULES = [
   "projects", "project_memberships", "wbs_nodes", "locations", "project_assignments", "wbs_packages", "schedule_activities",
-  "work_orders", "daily_logs", "timesheets", "boq", "material_requirements", "requisitions", "purchase_orders", "goods_receipts",
+  "work_orders", "daily_logs", "timesheets", "boq", "material_requirements", "requisitions", "purchase_orders", "goods_receipts", "supplier_invoices", "supplier_returns",
   "stores", "stock", "subcontracts", "suppliers", "deliveries", "crews", "attendance", "equipment", "service_records",
   "cost_items", "progress_entries", "site_issues", "inspections", "support_requests", "attachments", "notifications",
-  "labour_rates", "equipment_rates"
+  "labour_rates", "equipment_rates",
+  "work_constraints", "schedule_timeline", "schedule_links", "cost_budget", "cost_committed", "cost_spent", "workforce_people",
+  "equipment_plant", "material_order_plan", "project_details", "work_templates", "job_guide", "progress_page", "material_needs_list", "procurement_escalations",
+  "dash_numbers", "dash_needs", "dash_start", "dash_tour", "dash_setup", "dash_readiness", "dash_status", "dash_money", "dash_orders"
 ] as const;
 
 const PERMISSION_ACTIONS: readonly PermissionAction[] = ["view", "create", "edit", "delete", "approve", "admin"];

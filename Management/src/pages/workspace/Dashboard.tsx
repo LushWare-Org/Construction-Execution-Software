@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Activity, AlertTriangle, ArrowRight, CalendarClock, CheckCircle2, Circle, CircleDollarSign, ClipboardCheck, ClipboardList, Clock3, Lock, MessageSquareWarning, Package, RefreshCw, ShieldCheck, Unlock, type LucideIcon } from "lucide-react";
-import { api, type ReadinessSummary } from "../../lib/api";
-import { MetricCompact, Panel, ProgressBar, WorkOrderTable, day, money, num, primaryButtonClass, remember, secondaryButtonClass, useLoader } from "./modules/components";
+import { api, type ProcurementActionItem, type ProcurementStage, type ReadinessSummary } from "../../lib/api";
+import { MetricCompact, Notice, Panel, ProgressBar, WorkOrderTable, day, inputClass, labelClass, money, num, primaryButtonClass, remember, secondaryButtonClass, useAction, useLoader } from "./modules/components";
 import type { ModulePageProps } from "./modules/types";
 import { RoleTour, roleKeyOf } from "./modules/help";
 
@@ -15,8 +15,11 @@ function greeting() {
 }
 
 export function Dashboard({ projectLabel, selectedProjectId, orders, summary, can, access, onNavigate, onCommand, onEditOrder, onCreateOrder, onCreateProject, onRefresh }: ModulePageProps) {
-  const showReadiness = can("schedule_activities.view");
-  const readiness = useLoader(() => selectedProjectId && showReadiness ? api.getReadinessSummary(selectedProjectId) : Promise.resolve(null), [selectedProjectId, showReadiness], null as ReadinessSummary | null);
+  const part = (key: string) => !access || can(key);
+  const canPlan = can("schedule_activities.view");
+  const showReadiness = canPlan && part("dash_readiness.view");
+  const readiness = useLoader(() => selectedProjectId && canPlan ? api.getReadinessSummary(selectedProjectId) : Promise.resolve(null), [selectedProjectId, canPlan], null as ReadinessSummary | null);
+  const procurement = useLoader(() => selectedProjectId ? api.getProcurementActions(selectedProjectId) : Promise.resolve(null), [selectedProjectId], null as { today: string; items: ProcurementActionItem[] } | null);
   if (!selectedProjectId) {
     return <div className="grid place-items-center gap-4 rounded-2xl border border-slate-200 bg-white p-10 text-center">
       <h1 className="font-display text-2xl font-extrabold text-[#173b63]">No project yet</h1>
@@ -33,17 +36,20 @@ export function Dashboard({ projectLabel, selectedProjectId, orders, summary, ca
   const approvals = summary?.approvals;
   const plan = readiness.data;
   const toPlanning = (state?: string) => { if (state) remember("planning.readiness", state); onNavigate("Planning & Schedule"); };
+  const deadlines = procurement.data?.items ?? [];
+  const byDeadline = procurement.data !== null && !procurement.error;
+  const deadlinesDue = deadlines.filter((item) => !item.snoozed && (item.days_late >= 0 || item.too_late)).length;
   const tasks: Task[] = [
     { text: (n) => `${plural(n, "daily report")} sent back to you — fix and send again`, count: approvals?.rejected_logs ?? 0, show: can("daily_logs.edit"), tone: "red", action: "Fix", go: () => onNavigate("Daily Logs") },
     { text: (n) => `${plural(n, "work order")} blocked — find out why`, count: blocked, show: can("work_orders.view"), tone: "red", action: "Open", go: () => onNavigate("Work Orders") },
-    { text: (n) => `${plural(n, "activity", "activities")} due this week cannot start yet`, count: plan?.blocked_this_week.total ?? 0, show: showReadiness, tone: "red", action: "See why", go: () => toPlanning() },
-    { text: (n) => `${plural(n, "material line")} to order now`, count: summary?.materials_to_order ?? 0, show: can("requisitions.create") || can("material_requirements.view"), tone: "red", action: "Order", go: () => { remember("tab.materials", "Requirements"); onNavigate("Materials & Procurement"); } },
+    { text: (n) => `${plural(n, "activity", "activities")} due this week cannot start yet`, count: plan?.blocked_this_week.total ?? 0, show: canPlan, tone: "red", action: "See why", go: () => toPlanning() },
+    { text: (n) => `${plural(n, "material line")} to order now`, count: summary?.materials_to_order ?? 0, show: !byDeadline && (can("requisitions.create") || can("material_requirements.view")), tone: "red", action: "Order", go: () => { remember("tab.materials", "Requirements"); onNavigate("Materials & Procurement"); } },
     { text: (n) => `${plural(n, "daily report")} waiting for your approval`, count: approvals?.daily_logs ?? 0, show: can("daily_logs.approve"), tone: "amber", action: "Review", go: () => onNavigate("Daily Logs") },
     { text: (n) => `${plural(n, "timesheet")} waiting for your approval`, count: approvals?.timesheets ?? 0, show: can("timesheets.approve"), tone: "amber", action: "Review", go: () => onNavigate("Workforce") },
-    { text: (n) => `${plural(n, "material request")} waiting for your approval`, count: approvals?.requisitions ?? 0, show: can("requisitions.approve"), tone: "amber", action: "Review", go: () => { remember("tab.materials", "Requisitions"); onNavigate("Materials & Procurement"); } },
-    { text: (n) => `${plural(n, "purchase order")} waiting for your approval`, count: approvals?.purchase_orders ?? 0, show: can("purchase_orders.approve"), tone: "amber", action: "Review", go: () => { remember("tab.materials", "Purchase orders"); onNavigate("Materials & Procurement"); } },
+    { text: (n) => `${plural(n, "material request")} waiting for your approval`, count: approvals?.requisitions ?? 0, show: !byDeadline && can("requisitions.approve"), tone: "amber", action: "Review", go: () => { remember("tab.materials", "Requisitions"); onNavigate("Materials & Procurement"); } },
+    { text: (n) => `${plural(n, "purchase order")} waiting for your approval`, count: approvals?.purchase_orders ?? 0, show: !byDeadline && can("purchase_orders.approve"), tone: "amber", action: "Review", go: () => { remember("tab.materials", "Purchase orders"); onNavigate("Materials & Procurement"); } },
     { text: (n) => `${plural(n, "delivery", "deliveries")} waiting to be added to stock`, count: approvals?.goods_receipts ?? 0, show: can("goods_receipts.approve") || can("goods_receipts.edit"), tone: "amber", action: "Open", go: () => { remember("tab.materials", "Goods receipts"); onNavigate("Materials & Procurement"); } },
-    { text: (n) => `${plural(n, "activity", "activities")} can start this week`, count: plan?.ready_this_week.total ?? 0, show: showReadiness, tone: "blue", action: "View", go: () => toPlanning("Ready to start") }
+    { text: (n) => `${plural(n, "activity", "activities")} can start this week`, count: plan?.ready_this_week.total ?? 0, show: canPlan, tone: "blue", action: "View", go: () => toPlanning("Ready to start") }
   ];
   const myTasks = tasks.filter((task) => task.show && task.count > 0);
   const starters: Array<{ label: string; hint: string; icon: LucideIcon; show: boolean; go: () => void }> = [
@@ -52,9 +58,9 @@ export function Dashboard({ projectLabel, selectedProjectId, orders, summary, ca
     { label: "Request materials", hint: "Ask for materials for the site", icon: Package, show: can("requisitions.create"), go: () => { remember("tab.materials", "Requisitions"); remember("materials.newRequest", "1"); onNavigate("Materials & Procurement"); } },
     { label: "Report a site issue", hint: "A problem or a question", icon: MessageSquareWarning, show: can("site_issues.create"), go: () => { remember("new.site_issues", "1"); onNavigate("Site Coordination"); } },
     { label: "Book an inspection", hint: "Plan or record a check", icon: ShieldCheck, show: can("inspections.create"), go: () => { remember("new.inspections", "1"); onNavigate("Quality & Inspections"); } }
-  ].filter((item) => item.show);
+  ].filter((item) => item.show && part("dash_start.view"));
   const cost = summary?.cost;
-  const showCost = can("cost_items.view") && !!cost;
+  const showCost = can("cost_items.view") && part("dash_money.view") && !!cost;
   const spent = cost && cost.budget > 0 ? cost.actual / cost.budget : 0;
   const statusRows = [["Ready", ready, "bg-amber-500"], ["In progress", inProgress, "bg-blue-500"], ["Blocked", blocked, "bg-rose-500"], ["Complete", completed, "bg-emerald-500"]] as const;
   const myOrders = orders.filter((order) => order.status !== "Complete").slice(0, 8);
@@ -84,23 +90,26 @@ export function Dashboard({ projectLabel, selectedProjectId, orders, summary, ca
       <button type="button" onClick={() => { onRefresh(); void readiness.reload(); }} className={secondaryButtonClass}><RefreshCw size={15} />Refresh</button>
     </div>
 
-    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+    {part("dash_numbers.view") && <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       <MetricCompact label={`Open work orders (of ${orders.length})`} value={`${orders.length - completed}`} icon={ClipboardList} onClick={() => onNavigate("Work Orders")} />
       <MetricCompact label="In progress" value={`${inProgress}`} icon={Activity} tone="green" onClick={() => onNavigate("Work Orders")} />
       <MetricCompact label="Blocked" value={`${blocked}`} icon={AlertTriangle} tone={blocked ? "red" : undefined} onClick={() => onNavigate("Work Orders")} />
-      <MetricCompact label="Waiting for you" value={`${myTasks.filter((task) => task.tone !== "blue").reduce((total, task) => total + task.count, 0)}`} icon={Clock3} tone={myTasks.some((task) => task.tone === "red") ? "red" : undefined} />
-    </div>
+      <MetricCompact label="Waiting for you" value={`${myTasks.filter((task) => task.tone !== "blue").reduce((total, task) => total + task.count, 0) + deadlinesDue}`} icon={Clock3} tone={myTasks.some((task) => task.tone === "red") || deadlinesDue > 0 ? "red" : undefined} />
+    </div>}
 
-    <div className={`grid gap-4 ${starters.length > 0 ? "lg:grid-cols-3" : ""}`}>
-      <Panel title="Needs you" icon={Clock3} className={`h-full ${starters.length > 0 ? "lg:col-span-2" : ""}`}>
-        {myTasks.length === 0
+    {(part("dash_needs.view") || starters.length > 0) && <div className={`grid gap-4 ${starters.length > 0 && part("dash_needs.view") ? "lg:grid-cols-3" : ""}`}>
+      {part("dash_needs.view") && <Panel title="Needs you" icon={Clock3} className={`h-full ${starters.length > 0 ? "lg:col-span-2" : ""}`}>
+        {myTasks.length === 0 && deadlines.length === 0
           ? <p className="flex items-center gap-2 p-4 text-sm text-emerald-700"><CheckCircle2 size={18} />You are all caught up. Nothing needs you right now.</p>
-          : <ul className="divide-y divide-slate-100">{myTasks.map((task) => <li key={task.action + task.text(task.count)} className="flex flex-wrap items-center gap-3 px-4 py-2.5 sm:flex-nowrap">
-            <span className={`grid size-9 shrink-0 place-items-center rounded-lg text-sm font-extrabold tabular-nums ${toneClass[task.tone]}`}>{task.count > 99 ? "99+" : task.count}</span>
-            <span className="min-w-0 flex-1 text-sm text-slate-800">{task.text(task.count)}</span>
-            <button type="button" onClick={task.go} className={`${task.tone === "blue" ? secondaryButtonClass : primaryButtonClass} min-h-9! w-full justify-center sm:w-auto`}>{task.action}<ArrowRight size={14} /></button>
-          </li>)}</ul>}
-      </Panel>
+          : <>
+            {deadlines.length > 0 && <MaterialDeadlines projectId={selectedProjectId} today={procurement.data?.today ?? ""} items={deadlines} onChanged={() => void procurement.reload()} onNavigate={onNavigate} />}
+            {myTasks.length > 0 && <ul className={`divide-y divide-slate-100 ${deadlines.length > 0 ? "border-t border-slate-200" : ""}`}>{myTasks.map((task) => <li key={task.action + task.text(task.count)} className="flex flex-wrap items-center gap-3 px-4 py-2.5 sm:flex-nowrap">
+              <span className={`grid size-9 shrink-0 place-items-center rounded-lg text-sm font-extrabold tabular-nums ${toneClass[task.tone]}`}>{task.count > 99 ? "99+" : task.count}</span>
+              <span className="min-w-0 flex-1 text-sm text-slate-800">{task.text(task.count)}</span>
+              <button type="button" onClick={task.go} className={`${task.tone === "blue" ? secondaryButtonClass : primaryButtonClass} min-h-9! w-full justify-center sm:w-auto`}>{task.action}<ArrowRight size={14} /></button>
+            </li>)}</ul>}
+          </>}
+      </Panel>}
 
       {starters.length > 0 && <Panel title="Start something" icon={ArrowRight} className="h-full">
         <ul className="divide-y divide-slate-100">{starters.map(({ label, hint, icon: Icon, go }) => <li key={label}><button type="button" onClick={go} className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition hover:bg-slate-50">
@@ -109,21 +118,76 @@ export function Dashboard({ projectLabel, selectedProjectId, orders, summary, ca
           <ArrowRight size={14} className="shrink-0 text-slate-400" />
         </button></li>)}</ul>
       </Panel>}
-    </div>
+    </div>}
 
-    <Welcome roleKey={roleKeyOf(access, can)} roleName={access?.role_name} onNavigate={onNavigate} />
-    <SetupChecklist projectId={selectedProjectId} can={can} onNavigate={onNavigate} />
+    {part("dash_tour.view") && <Welcome roleKey={roleKeyOf(access, can)} roleName={access?.role_name} onNavigate={onNavigate} />}
+    {part("dash_setup.view") && <SetupChecklist projectId={selectedProjectId} can={can} onNavigate={onNavigate} />}
 
     {showReadiness && <ReadinessPanel data={readiness.data} loading={readiness.loading} error={readiness.error} showMaterials={can("material_requirements.view")}
       onPlanning={toPlanning}
       onMaterials={() => { remember("tab.materials", "Requirements"); onNavigate("Materials & Procurement"); }} />}
+    {procurement.error && <p className="text-sm text-red-700">Material deadlines could not load: {procurement.error}</p>}
 
-    <div className={`grid gap-4 ${moneyPanel ? "lg:grid-cols-2" : ""}`}>{statusPanel}{moneyPanel}</div>
+    {(part("dash_status.view") || moneyPanel) && <div className={`grid gap-4 ${moneyPanel && part("dash_status.view") ? "lg:grid-cols-2" : ""}`}>{part("dash_status.view") && statusPanel}{moneyPanel}</div>}
 
-    <Panel title="Open work orders" icon={Clock3} action={can("work_orders.create") ? "Create work order" : undefined} onAction={onCreateOrder} primaryAction>
+    {part("dash_orders.view") && <Panel title="Open work orders" icon={Clock3} action={can("work_orders.create") ? "Create work order" : undefined} onAction={onCreateOrder} primaryAction>
       <WorkOrderTable orders={myOrders} can={can} onCommand={onCommand} onOpen={(order) => { remember("workorders.view", order.code); onNavigate("Work Orders"); }} />
       {orders.length > myOrders.length && <div className="border-t border-slate-100 p-2 text-right"><button type="button" onClick={() => onNavigate("Work Orders")} className={secondaryButtonClass}>All work orders<ArrowRight size={14} /></button></div>}
-    </Panel>
+    </Panel>}
+  </div>;
+}
+
+const stageTab: Record<ProcurementStage, string> = {
+  raise: "Requirements", reorder: "Requirements", approve_request: "Requisitions", create_po: "Requisitions",
+  approve_po: "Purchase orders", confirm_delivery: "Purchase orders", delivery_overdue: "Purchase orders"
+};
+const deadlineText = (item: ProcurementActionItem) => item.too_late ? "Too late to arrive in time — tell the project manager today"
+  : item.days_late > 0 ? `${plural(item.days_late, "day")} late` : item.days_late === 0 ? "Due today" : `Due ${day(item.due_on)}`;
+const deadlineTone = (item: ProcurementActionItem): Tone => item.snoozed ? "blue" : item.too_late || item.days_late > 0 ? "red" : item.days_late === 0 ? "amber" : "blue";
+const tomorrow = (today: string) => new Date(Date.parse(`${today}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+
+function MaterialDeadlines({ projectId, today, items, onChanged, onNavigate }: { projectId: string; today: string; items: ProcurementActionItem[]; onChanged: () => void; onNavigate: ModulePageProps["onNavigate"] }) {
+  const [showAll, setShowAll] = useState(false);
+  const [snoozing, setSnoozing] = useState<ProcurementActionItem | null>(null);
+  const [until, setUntil] = useState("");
+  const [note, setNote] = useState("");
+  const action = useAction();
+  const shown = showAll ? items : items.slice(0, 6);
+  const open = (item: ProcurementActionItem) => { remember("tab.materials", stageTab[item.stage]); onNavigate("Materials & Procurement"); };
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (!snoozing) return;
+    if (await action.run(() => api.snoozeProcurementAction(projectId, { key: snoozing.key, until: until || null, note }), "Noted. We will remind you again then.") !== undefined) { setSnoozing(null); onChanged(); }
+  }
+  return <div>
+    <p className="flex items-center gap-2 border-b border-slate-100 px-4 pt-3 pb-2 text-xs font-semibold uppercase tracking-wide text-slate-500"><Package size={14} />Material deadlines</p>
+    <Notice error={action.error} notice={action.notice} onClose={action.clear} />
+    <ul className="divide-y divide-slate-100">{shown.map((item) => <li key={item.key} className="grid gap-2 px-4 py-2.5">
+      <div className="flex flex-wrap items-center gap-3 sm:flex-nowrap">
+        <span className={`grid size-9 shrink-0 place-items-center rounded-lg ${toneClass[deadlineTone(item)]}`}>{item.too_late || item.days_late > 0 ? <AlertTriangle size={16} /> : <CalendarClock size={16} />}</span>
+        <span className="min-w-0 flex-1 text-sm">
+          <strong className="block text-slate-900">{item.label}{item.escalated && <span className="ml-2 rounded-full bg-rose-100 px-2 py-0.5 text-xs font-bold text-rose-700">Escalated to you</span>}</strong>
+          <span className="block text-slate-700">{item.what}</span>
+          <small className="block text-xs text-slate-600">
+            <span className={item.too_late || item.days_late > 0 ? "font-semibold text-rose-700" : ""}>{deadlineText(item)}</span>
+            {item.document ? ` · ${item.document}` : ""}
+            {item.escalated && item.owner_names.length ? ` · owner ${item.owner_names.join(", ")}` : ""}
+            {item.snoozed && item.snoozed_until ? ` · you will be reminded ${day(item.snoozed_until)}${item.note ? ` — "${item.note}"` : ""}` : ""}
+          </small>
+        </span>
+        <span className="flex w-full gap-2 sm:w-auto">
+          {item.mine && !item.too_late && <button type="button" onClick={() => { setSnoozing(item); setUntil(""); setNote(item.note); action.clear(); }} className={`${secondaryButtonClass} min-h-9! flex-1 justify-center sm:flex-none`}>Remind me later</button>}
+          <button type="button" onClick={() => open(item)} className={`${deadlineTone(item) === "blue" ? secondaryButtonClass : primaryButtonClass} min-h-9! flex-1 justify-center sm:flex-none`}>Open<ArrowRight size={14} /></button>
+        </span>
+      </div>
+      {snoozing?.key === item.key && <form onSubmit={save} className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:grid-cols-[auto_1fr_auto] sm:items-end">
+        <label className={labelClass}>Remind me on<input type="date" required min={tomorrow(today)} max={item.snooze_limit} value={until} onChange={(event) => setUntil(event.target.value)} className={inputClass} /></label>
+        <label className={labelClass}>What you are doing<input maxLength={500} value={note} onChange={(event) => setNote(event.target.value)} placeholder="e.g. Waiting for the supplier's price" className={inputClass} /></label>
+        <span className="flex gap-2"><button type="submit" disabled={action.busy} className={`${primaryButtonClass} min-h-10!`}>Save</button><button type="button" onClick={() => setSnoozing(null)} className={`${secondaryButtonClass} min-h-10!`}>Cancel</button></span>
+        <p className="text-xs text-slate-600 sm:col-span-3">You can put this off until {day(item.snooze_limit)} at the latest. {item.days_late >= 0 ? "It is already due, so the project manager is still told if it stays late." : "After the deadline, the project manager is told if it is still not done."}</p>
+      </form>}
+    </li>)}</ul>
+    {items.length > 6 && <div className="px-4 pb-2"><button type="button" onClick={() => setShowAll(!showAll)} className="text-sm font-semibold text-blue-700 hover:underline">{showAll ? "Show fewer" : `Show all ${items.length}`}</button></div>}
   </div>;
 }
 
@@ -151,7 +215,7 @@ function SetupChecklist({ projectId, can, onNavigate }: { projectId: string; can
       countOf(can("locations.create"), () => api.listLocations(projectId)),
       countOf(can("wbs_nodes.create"), () => api.listWbs(projectId)),
       countOf(can("schedule_activities.create"), () => api.listActivities(projectId)),
-      countOf(can("cost_items.edit"), () => api.listBudgetLines(projectId)),
+      countOf(can("cost_items.edit") && can("cost_budget.view"), () => api.listBudgetLines(projectId)),
       countOf(can("labour_rates.create"), () => api.listLabourRates()),
       countOf(can("project_assignments.create"), () => api.listAssignments(projectId)),
       countOf(can("project_assignments.create") || can("wbs_nodes.create"), () => api.listProjectMemberships(projectId))
@@ -163,14 +227,14 @@ function SetupChecklist({ projectId, can, onNavigate }: { projectId: string; can
   if (hidden || !data) return null;
   const open = (module: Parameters<typeof onNavigate>[0], key?: string, value?: string) => { if (key && value) remember(key, value); onNavigate(module); };
   const steps = [
-    { label: "Fill in your company lists", hint: "Workers, materials, units and cost codes — paste them from Excel", count: data.lists, go: () => open("Company & Project Setup", "tab.setup", "Company lists") },
+    { label: "Fill in your company lists", hint: "Workers, materials, units and cost codes — paste them from Excel", count: data.lists, go: () => open("Company & Project Setup", "tab.setup", "All lists") },
     { label: "Mark out the places on site", hint: "Blocks, floors and zones", count: data.locations, go: () => open("WBS & Work Packages", "tab.wbs", "Locations") },
     { label: "Split the job into work packages", hint: "Start from a ready-made list in one click", count: data.wbs, go: () => open("WBS & Work Packages") },
     { label: "Plan the activities", hint: "What gets done when — or paste them from Excel", count: data.activities, go: () => open("Planning & Schedule") },
     { label: "Enter the budget", hint: "One line per cost code", count: data.budget, go: () => open("Cost Control", "tab.cost", "Budget") },
     { label: "Set labour rates", hint: "So approved hours get a cost", count: data.rates, go: () => open("Cost Control", "tab.cost", "Rates") },
     { label: "Put workers and machines on this project", hint: "So only they show on this project's forms", count: data.assigned, go: () => open("Company & Project Setup", "tab.setup", "On this project") },
-    { label: "Add your team", hint: "Give each person their job on the project", count: data.team, go: () => open("Settings", "tab.settings", "Project team") }
+    { label: "Give your team logins", hint: "Who can log in, and their job on this project", count: data.team, go: () => open("Settings", "tab.settings", "Project team") }
   ].filter((step) => step.count !== null);
   const doneCount = steps.filter((step) => (step.count ?? 0) > 0).length;
   if (steps.length === 0 || doneCount === steps.length) return null;

@@ -1,15 +1,16 @@
 import { Fragment, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, Boxes, ChartBar, Check, ChevronDown, ChevronRight, ClipboardList, Clock, Copy, Eye, FileSpreadsheet, FileText, GitBranch, History, Layers, Lock, Map, Network, Package, Paperclip, Plus, ShieldCheck, Wrench } from "lucide-react";
-import { api, ApiError, type ActivityRecord, type TreeRecord, type WbsDetail, type WbsHistoryEvent, type WbsImpact, type WbsLink, type WbsProgress, LINK_TYPE_LABELS, PROGRESS_METHOD_LABELS } from "../../lib/api";
-import { Dialog, Empty, FormTabs, MetricCompact, ModuleFrame, Req, Notice, Pagination, Panel, Pill, ProgressBar, iconButtonClass, Select, TableToolbar, TabBar, day, inputClass, labelClass, linkButtonClass, money, num, secondaryButtonClass, takeRemembered, tdClass, text, thClass, useAction, useLoader, usePage } from "./modules/components";
-import { useRefs } from "./modules/refs";
-import { ImportPage, toDate, type ImportRow } from "./modules/importer";
+import { api, ApiError, type Row as BoqRow, type ActivityRecord, type MaterialPlan, type MaterialPlanLine, type TreeRecord, type WbsDetail, type WbsHistoryEvent, type WbsImpact, type WbsLink, type WbsProgress, LINK_TYPE_LABELS, PROGRESS_METHOD_LABELS } from "../../lib/api";
+import { Dialog, Empty, FormTabs, MetricCompact, ModuleFrame, Req, Notice, RowsTable, rowButton, Pagination, Panel, Pill, ProgressBar, iconButtonClass, Select, TableToolbar, TabBar, day, inputClass, labelClass, linkButtonClass, money, num, remember, secondaryButtonClass, takeRemembered, tdClass, text, thClass, useAction, useLoader, usePage } from "./modules/components";
+import { allowedTabs, featureCatalog } from "./modules/features";
+import { useRefs, type Refs } from "./modules/refs";
+import { ImportPage, findBy, toDate, toNumber, type ImportRow } from "./modules/importer";
 import { ActivitySequence, ApplySequenceDialog, BlockerList, ReadinessToggle, StepCell, materialAlertHelp, materialAlertTone, needsOrdering, useExpanded } from "./modules/readiness";
 import { ActivityDialog } from "./PlanningSchedule";
 import { suggestWbs } from "../../lib/wbs-match";
 import type { Can, ModuleName, ModulePageProps } from "./modules/types";
 
-type Mode = "WBS" | "Locations";
+type Mode = "WBS" | "Locations" | "BOQ";
 type Option = { value: string; label: string };
 type Row = TreeRecord & { depth: number; hasChildren: boolean };
 type Navigate = (module: ModuleName) => void;
@@ -65,23 +66,29 @@ function Progress({ value }: { value: number | null | undefined }) {
 }
 
 export function WbsWorkPackages({ projectLabel, selectedProjectId, can, onNavigate }: ModulePageProps) {
-  const [mode, setMode] = useState<Mode>(() => takeRemembered("tab.wbs") === "Locations" ? "Locations" : "WBS");
-  const [open, setOpen] = useState<{ id: string; section?: string } | null>(null);
+  const [savedMode, setMode] = useState<Mode>(() => { const saved = takeRemembered("tab.wbs"); return saved === "Locations" || saved === "BOQ" ? saved : "WBS"; });
+  const allowed = allowedTabs("WBS & Work Packages", can) as Mode[];
+  const mode: Mode = allowed.includes(savedMode) ? savedMode : allowed[0] ?? "WBS";
+  const boqRefs = useRefs(selectedProjectId, mode === "BOQ" ? ["units", "cost-codes", "wbs"] : []);
+  const [open, setOpen] = useState<{ id: string; section?: string } | null>(() => { const id = takeRemembered("wbs.open"); return id ? { id, section: "materials" } : null; });
   const [adding, setAdding] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const openItem = (id: string, section?: string) => { setOpen({ id, section }); window.scrollTo({ top: 0 }); };
-  const modeTabs: Record<string, Mode> = { "Work packages": "WBS", Locations: "Locations" };
+  const modeTabs: Record<string, Mode> = Object.fromEntries(featureCatalog.find((page) => page.module === "WBS & Work Packages")!.tabs
+    .filter((item) => allowed.includes(item.key as Mode)).map((item) => [item.label, item.key as Mode]));
+  const modeLabel = Object.keys(modeTabs).find((key) => modeTabs[key] === mode) ?? "Work packages";
   if (adding && selectedProjectId) return <ActivityDialog projectId={selectedProjectId} editing={{ wbs_node_id: adding }} canEdit={can("schedule_activities.edit")} canOverride={can("schedule_activities.approve")} onClose={() => setAdding(null)}
     onSaved={(message) => { setAdding(null); setNotice(`${message} It also shows in Schedule.`); setVersion((current) => current + 1); }} />;
   if (mode === "WBS" && open && selectedProjectId) return <div className="space-y-5">
     {notice && <Notice notice={notice} onClose={() => setNotice(null)} />}
     <WbsDetailView key={`${open.id}:${version}`} projectId={selectedProjectId} id={open.id} section={open.section} can={can} onNavigate={onNavigate} onAddActivity={setAdding} onBack={() => setOpen(null)} onOpen={openItem} onRemoved={(message) => { setOpen(null); setNotice(message); setVersion((current) => current + 1); }} />
   </div>;
-  return <ModuleFrame title="Work breakdown" description="The whole job split into work packages, and the locations where the work happens." projectLabel={projectLabel}>
-    <section className="rounded-xl border border-slate-200 bg-white"><TabBar tabs={Object.keys(modeTabs)} active={mode === "WBS" ? "Work packages" : "Locations"} onChange={(value) => { setMode(modeTabs[value]); setOpen(null); }} /></section>
+  return <ModuleFrame title="Work breakdown" description="The whole job split into work packages, the locations where the work happens, and the Bill of Quantities." projectLabel={projectLabel}>
+    <section className="rounded-xl border border-slate-200 bg-white"><TabBar tabs={Object.keys(modeTabs)} active={modeLabel} onChange={(value) => { setMode(modeTabs[value]); setOpen(null); }} /></section>
     {notice && <Notice notice={notice} onClose={() => setNotice(null)} />}
     {!selectedProjectId ? <Panel title="Structure" icon={Network}><Empty>Select a project first.</Empty></Panel>
+      : mode === "BOQ" ? <BoqTab projectId={selectedProjectId} can={can} refs={boqRefs} onChanged={() => setVersion((current) => current + 1)} />
       : <Tree key={`${mode}:${version}`} mode={mode} projectId={selectedProjectId} can={can} onNavigate={onNavigate} onAddActivity={setAdding} onOpen={openItem} />}
   </ModuleFrame>;
 }
@@ -133,6 +140,16 @@ function Tree({ mode, projectId, can, onNavigate, onAddActivity, onOpen }: { mod
   const [starting, setStarting] = useState<StarterList | null>(null);
   const activities = useLoader(() => mode === "WBS" ? api.listActivities(projectId) : Promise.resolve([] as ActivityRecord[]), [projectId, mode], [] as ActivityRecord[]);
   const loose = { ...activities, data: activities.data.filter((item) => !item.wbs_node_id && item.status !== "Cancelled") };
+  const seesMaterials = mode === "WBS" && (can("material_requirements.view") || can("material_order_plan.view"));
+  const plan = useLoader(() => seesMaterials ? api.getMaterialPlan(projectId).catch(() => null) : Promise.resolve(null), [projectId, seesMaterials], null as MaterialPlan | null);
+  const boqItems = useLoader(() => seesMaterials && can("boq.view") ? api.listBoq(projectId).catch(() => [] as BoqRow[]) : Promise.resolve([] as BoqRow[]), [projectId, seesMaterials], [] as BoqRow[]);
+  const nodeOfActivity = new globalThis.Map(activities.data.map((item) => [item.id, item.wbs_node_id]));
+  const nodeOfBoq = new globalThis.Map(boqItems.data.map((item) => [String(item.id), item.wbs_node_id ? String(item.wbs_node_id) : null]));
+  const materialsUnder = (row: Row) => (plan.data?.lines ?? []).filter((line) => {
+    const node = (line.activity_id ? nodeOfActivity.get(line.activity_id) : null) ?? (line.boq_item_id ? nodeOfBoq.get(line.boq_item_id) : null);
+    const path = node ? pathOf.get(node) : undefined;
+    return path === row.path || Boolean(path?.startsWith(`${row.path}.`));
+  });
   const [showing, setShowing] = useState<Set<string>>(new Set());
   const permission = mode === "WBS" ? "wbs_nodes" : "locations";
   const all = ordered(list.data);
@@ -231,13 +248,13 @@ function Tree({ mode, projectId, can, onNavigate, onAddActivity, onOpen }: { mod
           : <span className="w-9 shrink-0" />}
         <button type="button" onClick={() => openRow(row)} className="grid min-w-0 flex-1 gap-1 text-left">
           <span><strong className="text-sm text-blue-700">{row.code}</strong> <span className={`text-base text-slate-900 ${row.type === "phase" ? "font-bold" : "font-semibold"} ${row.status === "Cancelled" ? "line-through" : ""}`}>{row.name}</span></span>
-          <span className="text-xs text-slate-600">{typeLabel(mode, row.type)}{mode === "WBS" && (row.activities_total ?? 0) > 0 ? ` · ${num(row.activities_total)} activities` : ""}</span>
+          <span className="text-xs text-slate-600">{typeLabel(mode, row.type)}{mode === "WBS" && (row.activities_total ?? 0) > 0 ? ` · ${num(row.activities_total)} activities` : ""}{seesMaterials && (() => { const lines = materialsUnder(row); const short = lines.filter(needsOrdering).length; return lines.length ? <span className={short ? "font-semibold text-red-700" : ""}> · {new Set(lines.map((line) => line.material_id)).size} materials{short ? `, ${short} to order` : ""}</span> : null; })()}</span>
           {mode === "WBS" && row.progress_percent !== null && row.progress_percent !== undefined && <Progress value={row.progress_percent} />}
         </button>
         {mode === "WBS" && row.status && <Pill tone={statusTone(row.status)}>{row.status}</Pill>}
       </li>)}</ul>}
       {rows.length === 0 ? <Empty>{list.loading ? "Loading…" : filtering ? "No items match." : mode === "WBS" ? "No work packages yet. Use a ready-made list above, bring them in from Excel, or add a phase such as Substructure." : "No locations yet. Start with a block or building."}</Empty> : <div className="hidden overflow-x-auto md:block"><table className="w-full min-w-[960px] text-left">
-        <thead><tr>{["Code / name", "Type", ...(mode === "WBS" ? ["Locations", "Planned", "Activities", "Progress", "Status"] : []), "Actions"].map((heading, index) => <th key={index} className={`${thClass} ${heading === "Actions" ? "text-right" : ""}`}>{heading}</th>)}</tr></thead>
+        <thead><tr>{["Code / name", "Type", ...(mode === "WBS" ? ["Locations", "Planned", "Activities", ...(seesMaterials ? ["Materials"] : []), "Progress", "Status"] : []), "Actions"].map((heading, index) => <th key={index} className={`${thClass} ${heading === "Actions" ? "text-right" : ""}`}>{heading}</th>)}</tr></thead>
         <tbody>{pageRows.map((row) => <Fragment key={row.id}><tr onClick={() => openRow(row)} title="Open" className={`cursor-pointer border-t border-slate-100 hover:bg-blue-50/60 ${row.status === "Cancelled" ? "opacity-60" : ""}`}>
           <td className={tdClass}><div style={{ paddingLeft: filtering ? 0 : row.depth * 20 }} className="flex items-center gap-2">
             {!filtering && (row.hasChildren
@@ -261,6 +278,16 @@ function Tree({ mode, projectId, can, onNavigate, onAddActivity, onOpen }: { mod
                   {row.hasChildren && (row.activities ?? 0) > 0 && <small className="block text-xs text-amber-700">{row.activities} directly under {row.type === "phase" ? "the phase" : "this item"}</small>}
                 </span>
               : can("schedule_activities.create") && row.status !== "Cancelled" && row.type !== "phase" ? <button type="button" className="inline-flex min-h-9 items-center gap-1 text-sm font-semibold text-slate-600 hover:text-blue-700" onClick={(event) => { event.stopPropagation(); onAddActivity(row.id); }}><Plus size={14} />Add activity</button> : <span className="text-sm text-slate-500">0</span>}</td>
+            {seesMaterials && <td className={tdClass}>{(() => {
+              const lines = materialsUnder(row);
+              if (lines.length === 0) return <span className="text-sm text-slate-500">—</span>;
+              const kinds = new Set(lines.map((line) => line.material_id)).size;
+              const short = lines.filter(needsOrdering).length;
+              return <button type="button" title="See what this needs" className="text-left" onClick={(event) => { event.stopPropagation(); onOpen(row.id, "materials"); }}>
+                <span className="inline-flex items-center gap-1 whitespace-nowrap font-semibold text-blue-700 hover:underline"><Boxes size={13} />{num(kinds)} material{kinds === 1 ? "" : "s"}</span>
+                {short > 0 ? <small className="block text-xs font-semibold text-red-700">{short} to order</small> : <small className="block text-xs text-emerald-700">nothing to order</small>}
+              </button>;
+            })()}</td>}
             <td className={tdClass}>{row.progress_percent === null || row.progress_percent === undefined ? <Progress value={null} /> : <button type="button" title="See how this is calculated" className="w-full text-left" onClick={(event) => { event.stopPropagation(); onOpen(row.id, "progress"); }}><Progress value={row.progress_percent} /></button>}</td>
             <td className={tdClass}>{row.status ? <span title={statusTitle(row)}><Pill tone={statusTone(row.status)}>{row.status}</Pill></span> : "—"}</td>
           </>}
@@ -271,7 +298,7 @@ function Tree({ mode, projectId, can, onNavigate, onAddActivity, onOpen }: { mod
           </div></td>
         </tr>
         {mode === "WBS" && showing.has(row.id) && direct.has(row.id) && <tr className="bg-slate-50/60">
-          <td colSpan={8} className="px-3 pb-3 pt-1"><div style={{ paddingLeft: filtering ? 0 : row.depth * 20 + 22 }}><ActivitySequence activities={direct.get(row.id)!} /></div></td>
+          <td colSpan={9} className="px-3 pb-3 pt-1"><div style={{ paddingLeft: filtering ? 0 : row.depth * 20 + 22 }}><ActivitySequence activities={direct.get(row.id)!} /></div></td>
         </tr>}
         </Fragment>)}</tbody>
       </table></div>}
@@ -292,7 +319,6 @@ function TreeImport({ mode, projectId, existing, onClose, onDone }: { mode: Mode
   function check(row: ImportRow) {
     if (!typeOf(row.type, Boolean(row.under))) return `Type "${row.type}" not known — use ${types.map((item) => item.label).join(", ")}`;
     if (mode === "WBS" && (toDate(row.planned_start) === undefined || toDate(row.planned_finish) === undefined)) return "A date could not be read — use day/month/year";
-    if (mode === "Locations" && !/^[A-Za-z0-9_-]+$/.test((row.code ?? "").trim())) return "Code can only have letters, numbers, - and _";
     return null;
   }
   async function save(row: ImportRow) {
@@ -301,8 +327,8 @@ function TreeImport({ mode, projectId, existing, onClose, onDone }: { mode: Mode
     if (under && !parent) throw new Error(`"${row.under}" not found — put the item it goes under higher up in the sheet`);
     const type = typeOf(row.type, Boolean(under))!;
     const created = mode === "WBS"
-      ? await api.createWbs(projectId, { code: (row.code ?? "").trim(), name: row.name.trim(), parent_id: parent, type, description: (row.description ?? "").trim(), planned_start: toDate(row.planned_start), planned_finish: toDate(row.planned_finish), priority: "Normal", status: "Not started", remarks: "", location_ids: [] })
-      : await api.createLocation(projectId, { code: row.code.trim(), name: row.name.trim(), parent_id: parent, type: type as "site" | "building" | "level" | "zone" });
+      ? await api.createWbs(projectId, { name: row.name.trim(), parent_id: parent, type, description: (row.description ?? "").trim(), planned_start: toDate(row.planned_start), planned_finish: toDate(row.planned_finish), priority: "Normal", status: "Not started", remarks: "", location_ids: [] })
+      : await api.createLocation(projectId, { name: row.name.trim(), parent_id: parent, type: type as "site" | "building" | "level" | "zone" });
     known.current.set(created.code.toLowerCase(), created.id);
     known.current.set(created.name.trim().toLowerCase(), created.id);
     return created;
@@ -310,7 +336,6 @@ function TreeImport({ mode, projectId, existing, onClose, onDone }: { mode: Mode
   return <ImportPage title={mode === "WBS" ? "Add work packages from Excel" : "Add locations from Excel"} fileName={mode === "WBS" ? "work-packages.csv" : "locations.csv"} onClose={onClose} onDone={onDone} check={check} save={save}
     intro={mode === "WBS" ? "One row per phase or work package. Put each phase above the packages that go under it." : "One row per place. Put each block above its floors, and each floor above its zones."}
     fields={mode === "WBS" ? [
-      { key: "code", label: "Code", example: "1.2", help: "leave empty and it is numbered for you" },
       { key: "name", label: "Name", required: true, example: "Ground floor slab" },
       { key: "type", label: "Type", example: "Work package", help: "Phase, Work package, Sub-package or Area (empty = phase at the top, work package under something)" },
       { key: "under", label: "Under", example: "Substructure", help: "code or name of the item it goes under; empty = top level" },
@@ -318,7 +343,6 @@ function TreeImport({ mode, projectId, existing, onClose, onDone }: { mode: Mode
       { key: "planned_finish", label: "Planned finish", example: "15/03/2027" },
       { key: "description", label: "Description" }
     ] : [
-      { key: "code", label: "Code", required: true, example: "B1-L2" },
       { key: "name", label: "Name", required: true, example: "Block 1 level 2" },
       { key: "type", label: "Type", example: "Level", help: "Site, Block, Level or Zone" },
       { key: "under", label: "Under", example: "B1", help: "code or name of the place it is in; empty = top level" }
@@ -372,10 +396,10 @@ function StarterPage({ projectId, list, onClose, onDone }: { projectId: string; 
     let added = 0;
     try {
       for (const [phase, packages] of chosen) {
-        const parent = await api.createWbs(projectId, { code: "", name: phase, parent_id: null, type: "phase", description: "", planned_start: null, planned_finish: null, priority: "Normal", status: "Not started", remarks: "", location_ids: [] });
+        const parent = await api.createWbs(projectId, { name: phase, parent_id: null, type: "phase", description: "", planned_start: null, planned_finish: null, priority: "Normal", status: "Not started", remarks: "", location_ids: [] });
         added += 1; setDone(added);
         for (const name of packages) {
-          await api.createWbs(projectId, { code: "", name, parent_id: parent.id, type: "package", description: "", planned_start: null, planned_finish: null, priority: "Normal", status: "Not started", remarks: "", location_ids: [] });
+          await api.createWbs(projectId, { name, parent_id: parent.id, type: "package", description: "", planned_start: null, planned_finish: null, priority: "Normal", status: "Not started", remarks: "", location_ids: [] });
           added += 1; setDone(added);
         }
       }
@@ -435,7 +459,7 @@ const form0Cancelled = (node: Partial<TreeRecord>) => (node.status_set ?? node.s
 
 function NodeDialog({ mode, projectId, node, parents, locations, members, onClose, onSaved }: { mode: Mode; projectId: string; node: Partial<TreeRecord>; parents: Row[]; locations: Option[]; members: Option[]; onClose: () => void; onSaved: () => void }) {
   const [form, setForm] = useState({
-    code: node.code ?? "", name: node.name ?? "", parent_id: node.parent_id ?? "", type: node.type ?? (mode === "WBS" ? (node.parent_id ? "package" : "phase") : "building"),
+    name: node.name ?? "", parent_id: node.parent_id ?? "", type: node.type ?? (mode === "WBS" ? (node.parent_id ? "package" : "phase") : "building"),
     description: node.description ?? "", responsible_user_id: node.responsible_user_id ?? "", responsible_department: node.responsible_department ?? "",
     planned_start: node.planned_start?.slice(0, 10) ?? "", planned_finish: node.planned_finish?.slice(0, 10) ?? "", priority: node.priority ?? "Normal", status: ["On hold", "Cancelled"].includes(node.status_set ?? node.status ?? "") ? (node.status_set ?? node.status)! : "auto", remarks: node.remarks ?? "",
     progress_weight: node.progress_weight ? String(node.progress_weight) : ""
@@ -451,16 +475,10 @@ function NodeDialog({ mode, projectId, node, parents, locations, members, onClos
   const set = (key: keyof typeof form) => (value: string) => setForm((current) => ({ ...current, [key]: value }));
   const parentOptions = parents.filter((row) => row.id !== node.id && !(node.path && row.path.startsWith(`${node.path}.`))).map((row) => ({ value: row.id, label: `${"  ".repeat(row.depth)}${row.code} — ${row.name}` }));
   const isPhase = form.type === "phase";
-  const codeChanging = Boolean(node.id && form.code.trim() && form.code.trim() !== node.code);
-  const below = node.id ? parents.filter((row) => node.path && row.path.startsWith(`${node.path}.`)).length : 0;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (mode === "WBS" && codeChanging) {
-      const message = `Change WBS code ${node.code} to ${form.code.trim()}?${below ? `\n\n${below} item(s) below it will be renumbered to match.` : ""}\n\nWork orders, BOQ, cost records and reports keep their link (they use the item, not the code) but will show the new code. The change is recorded in the history.`;
-      if (!window.confirm(message)) return;
-    }
-    const base = { code: form.code.trim(), name: form.name.trim(), parent_id: form.parent_id || null, type: form.type };
+    const base = { name: form.name.trim(), parent_id: form.parent_id || null, type: form.type };
     const input = mode === "WBS" ? {
       ...base,
       description: form.description.trim(), responsible_user_id: form.responsible_user_id || null, responsible_department: form.responsible_department.trim() || null,
@@ -468,7 +486,6 @@ function NodeDialog({ mode, projectId, node, parents, locations, members, onClos
       location_ids: isPhase ? [] : locationIds,
       ...(method === "manual" ? { progress_weight: Number(form.progress_weight) > 0 ? Number(form.progress_weight) : null } : {})
     } : base;
-    if (mode === "WBS" && node.id && !codeChanging) delete (input as Partial<typeof input>).code;
     const updateWbs = async (id: string) => {
       try { return await api.updateWbs(projectId, id, input); }
       catch (reason) {
@@ -480,7 +497,7 @@ The move is recorded in the history.`)) throw reason;
     };
     const saved = await action.run(() => node.id
       ? mode === "WBS" ? updateWbs(node.id) : api.updateLocation(projectId, node.id, input)
-      : mode === "WBS" ? api.createWbs(projectId, input) : api.createLocation(projectId, input as { code: string; name: string; parent_id: string | null; type: "site" | "building" | "level" | "zone" }));
+      : mode === "WBS" ? api.createWbs(projectId, input) : api.createLocation(projectId, input as { name: string; parent_id: string | null; type: "site" | "building" | "level" | "zone" }));
     if (saved) onSaved();
   }
 
@@ -500,10 +517,7 @@ The move is recorded in the history.`)) throw reason;
             </label>)}</div>}
         </div>}
       </div> },
-      { label: "Details", hint: "Code, scope, who is responsible and status.", content: <div className="grid gap-4 sm:grid-cols-2">
-          <label className={labelClass}>Code<input value={form.code} onChange={(event) => set("code")(event.target.value)} pattern="[A-Za-z0-9_\-]+(\.[A-Za-z0-9_\-]+)*" placeholder={node.id ? "Keep current" : "Automatic, e.g. 1.2"} className={inputClass} />
-            <span className="font-normal text-slate-500">{node.id ? codeChanging ? "Changing the code is recorded in the history." : "Stays the same when the item is moved." : "Leave empty and it is numbered for you."}</span>
-          </label>
+      { label: "Details", hint: "Scope, who is responsible and status.", content: <div className="grid gap-4 sm:grid-cols-2">
           <label className={labelClass}>Priority<Select value={form.priority} onChange={set("priority")} options={priorities} /></label>
           <label className={`${labelClass} sm:col-span-2`}>Description and scope<textarea rows={3} value={form.description} onChange={(event) => set("description")(event.target.value)} className={inputClass} /></label>
           <label className={labelClass}>Person responsible<Select value={form.responsible_user_id} onChange={set("responsible_user_id")} options={members} placeholder="Not set" /></label>
@@ -516,8 +530,7 @@ The move is recorded in the history.`)) throw reason;
             <span className="font-normal text-slate-500">Drawings and specifications can be attached on the package page after saving.</span></label>}
         </div> }
     ]} /> : <div className="grid gap-4 sm:grid-cols-2">
-      <label className={labelClass}><span>Code<Req /></span><input required pattern="[A-Za-z0-9_\-]+" value={form.code} onChange={(event) => set("code")(event.target.value)} placeholder="e.g. B1" className={inputClass} /></label>
-      <label className={labelClass}><span>Name<Req /></span><input required value={form.name} onChange={(event) => set("name")(event.target.value)} className={inputClass} /></label>
+      <label className={`${labelClass} sm:col-span-2`}><span>Name<Req /></span><input required value={form.name} onChange={(event) => set("name")(event.target.value)} className={inputClass} /></label>
       <label className={labelClass}>Under<Select value={form.parent_id} onChange={set("parent_id")} options={parentOptions} placeholder="Top level" /></label>
       <label className={labelClass}>Type<Select value={form.type} onChange={set("type")} options={locationTypes} /></label>
     </div>}
@@ -658,8 +671,8 @@ function WbsDetailView({ projectId, id, section, can, onNavigate, onAddActivity,
         {expanded.isOpen(activity.id) && <tr><td colSpan={7} className="px-3 pb-3"><BlockerList row={activity} /></td></tr>}
         </Fragment>)}</tbody></table></div>}
     </Panel></div> },
-    { label: "Materials", count: toOrder, alert: true, content: <div id="wbs-materials"><Panel title={`Materials · ${num(toOrder)} to order`} icon={Boxes}>
-      {related.materials.length === 0 ? <Empty>No material requirements for this package's activities or BOQ items. Add them in Materials → What to order.</Empty> : <div className="overflow-x-auto"><table className="w-full min-w-[860px] text-left">
+    { label: "Materials", count: new Set(related.materials.map((line) => line.material_id)).size, alert: toOrder > 0, content: <div id="wbs-materials" className="grid gap-4"><MaterialNeeds lines={related.materials} can={can} onGo={(tab) => { remember("tab.materials", tab); onNavigate("Materials & Procurement"); }} />
+      {related.materials.length > 0 && <Panel title="By activity" icon={ClipboardList}><div className="overflow-x-auto"><table className="w-full min-w-[860px] text-left">
         <thead><tr>{["Status", "Material", "For", "Required", "Short", "Need by", "Order by", "Delivery"].map((heading) => <th key={heading} className={thClass}>{heading}</th>)}</tr></thead>
         <tbody>{related.materials.map((line) => <tr key={line.id} className="border-t border-slate-100">
           <td className={tdClass}><span title={materialAlertHelp[line.status]}><Pill tone={materialAlertTone[line.status]}>{line.status}</Pill></span></td>
@@ -670,8 +683,8 @@ function WbsDetailView({ projectId, id, section, can, onNavigate, onAddActivity,
           <td className={tdClass}>{day(line.need_by)}</td>
           <td className={tdClass}>{line.short_qty > 0 && line.order_by ? <span className={needsOrdering(line) ? "font-semibold text-red-700" : ""}>{day(line.order_by)}</span> : "—"}</td>
           <td className={tdClass}>{line.arrives ? day(line.arrives) : "—"}</td>
-        </tr>)}</tbody></table></div>}
-    </Panel></div> },
+        </tr>)}</tbody></table></div>
+    </Panel>}</div> },
     { label: "Work orders", count: workOrders, content: <div id="wbs-work-orders"><Panel title="Work orders" icon={Wrench}>
         {related.work_order_list.length === 0 ? <Empty>No work orders linked.</Empty> : <ul className="grid divide-y divide-slate-100">{related.work_order_list.map((order) => {
           const activity = order.activity_id ? activityById.get(order.activity_id) : undefined;
@@ -728,6 +741,41 @@ const readinessSummary = [
   { state: "Waiting for predecessor", label: "waiting for earlier work", tone: "amber" }, { state: "Waiting for material", label: "waiting for material", tone: "amber" },
   { state: "Waiting for approval", label: "waiting for approval", tone: "amber" }
 ];
+
+const alertRank = (status: MaterialPlanLine["status"]) => ["Too late", "Overdue", "Order now", "Delivery late", "Order soon", "No date", "Not due yet", "Requested", "On order", "Covered"].indexOf(status);
+
+function MaterialNeeds({ lines, can, onGo }: { lines: MaterialPlanLine[]; can: Can; onGo: (tab: string) => void }) {
+  const byMaterial = new globalThis.Map<string, { name: string; code: string; unit: string | null; qty: number; covered: number; requested: number; short: number; needBy: string | null; status: MaterialPlanLine["status"]; supplier: string | null }>();
+  for (const line of lines) {
+    const item = byMaterial.get(line.material_id) ?? { name: line.material_name, code: line.material_code, unit: line.unit_code, qty: 0, covered: 0, requested: 0, short: 0, needBy: null, status: line.status, supplier: line.supplier_name };
+    item.qty += Number(line.qty); item.covered += Number(line.covered_qty ?? 0); item.requested += Number(line.requested_qty ?? 0); item.short += Number(line.short_qty ?? 0);
+    if (line.need_by && (!item.needBy || line.need_by < item.needBy)) item.needBy = line.need_by;
+    if (alertRank(line.status) < alertRank(item.status)) item.status = line.status;
+    byMaterial.set(line.material_id, item);
+  }
+  const items = [...byMaterial.values()].sort((a, b) => alertRank(a.status) - alertRank(b.status) || a.name.localeCompare(b.name));
+  const short = items.filter((item) => item.short > 0).length;
+  const canOrder = can("requisitions.create");
+  return <Panel title="What this package needs" icon={Boxes} action={canOrder && short > 0 ? `Order what is short · ${short}` : can("material_requirements.create") ? "Add a material need" : undefined} onAction={() => onGo("Requirements")} primaryAction>
+    {items.length === 0 ? <Empty>No materials listed for this package yet. Use Add a material need, or add them in Materials → What to order.</Empty> : <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left">
+      <thead><tr>{["Material", "Needed", "Have or on order", "Asked for", "Still to order", "First needed", "Status"].map((heading) => <th key={heading} className={thClass}>{heading}</th>)}</tr></thead>
+      <tbody>{items.map((item) => <tr key={item.code} className="border-t border-slate-100">
+        <td className={tdClass}><button type="button" className="text-left font-semibold text-blue-700 hover:underline" title="Open in Materials" onClick={() => onGo("Requirements")}>{item.name}</button><small className="block text-xs text-slate-500">{item.code}{item.supplier ? ` · ${item.supplier}` : ""}</small></td>
+        <td className={tdClass}><strong>{num(item.qty)}</strong> {item.unit ?? ""}</td>
+        <td className={tdClass}>{item.covered > 0 ? `${num(item.covered)} ${item.unit ?? ""}` : "—"}</td>
+        <td className={tdClass}>{item.requested > 0 ? <button type="button" className="text-blue-700 hover:underline" onClick={() => onGo("Requisitions")}>{num(item.requested)} {item.unit ?? ""}</button> : "—"}</td>
+        <td className={tdClass}>{item.short > 0 ? <strong className="text-red-700">{num(item.short)} {item.unit ?? ""}</strong> : <span className="text-emerald-700">None</span>}</td>
+        <td className={tdClass}>{day(item.needBy)}</td>
+        <td className={tdClass}><span title={materialAlertHelp[item.status]}><Pill tone={materialAlertTone[item.status]}>{item.status}</Pill></span></td>
+      </tr>)}</tbody></table></div>}
+    {items.length > 0 && <div className="flex flex-wrap gap-x-5 gap-y-1 border-t border-slate-100 px-4 py-3 text-sm">
+      <button type="button" className={linkButtonClass} onClick={() => onGo("Requirements")}>Order plan</button>
+      {can("requisitions.view") && <button type="button" className={linkButtonClass} onClick={() => onGo("Requisitions")}>Requests</button>}
+      {can("purchase_orders.view") && <button type="button" className={linkButtonClass} onClick={() => onGo("Purchase orders")}>Purchase orders</button>}
+      {can("stock.view") && <button type="button" className={linkButtonClass} onClick={() => onGo("Stock")}>Stock in store</button>}
+    </div>}
+  </Panel>;
+}
 
 function ReadinessPanel({ node }: { node: WbsDetail }) {
   const related = node.related;
@@ -824,4 +872,92 @@ function HistoryChanges({ event }: { event: WbsHistoryEvent }) {
 
 function Field({ label, wide = false, children }: { label: string; wide?: boolean; children: ReactNode }) {
   return <div className={wide ? "sm:col-span-2" : ""}><dt className="text-xs font-bold text-slate-500">{label}</dt><dd className="mt-1 text-slate-700">{children}</dd></div>;
+}
+
+export function BoqTab({ projectId, can, refs, onChanged }: { projectId: string; can: Can; refs: Refs; onChanged: () => void }) {
+  const list = useLoader(() => api.listBoq(projectId), [projectId], [] as BoqRow[]);
+  const action = useAction();
+  const [editing, setEditing] = useState<BoqRow | null>(null);
+  const [importing, setImporting] = useState(false);
+  const total = list.data.reduce((sum, row) => sum + Number(row.amount ?? Number(row.qty) * Number(row.rate)), 0);
+  async function remove(row: BoqRow) {
+    if (!window.confirm(`Delete BOQ item ${text(row.item_no)}?`)) return;
+    if (await action.run(() => api.deleteBoqItem(projectId, String(row.id)), "BOQ item deleted.") !== undefined) { void list.reload(); onChanged(); }
+  }
+  if (editing) return <BoqDialog projectId={projectId} refs={refs} row={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); action.setNotice("BOQ item saved."); void list.reload(); onChanged(); }} />;
+  if (importing) return <BoqImport projectId={projectId} refs={refs} onClose={() => setImporting(false)} onDone={(added) => { setImporting(false); void list.reload(); onChanged(); if (added) action.setNotice(`${added} BOQ item${added === 1 ? "" : "s"} added.`); }} />;
+  return <Panel title={`Bill of Quantities · total ${money(total)}`} icon={Package} action={can("boq.create") ? "Add item" : undefined} onAction={() => setEditing({})} primaryAction>
+    <div className="grid gap-3 p-4">
+      <Notice error={action.error ?? list.error} notice={action.notice} onClose={action.clear} />
+      {can("boq.create") && <div><button type="button" className={secondaryButtonClass} onClick={() => setImporting(true)}><FileSpreadsheet size={16} />Add many from Excel</button></div>}
+    </div>
+    <RowsTable rows={list.data} empty="No BOQ items yet." columns={[
+      { label: "Item", render: (row) => <strong className="text-slate-800">{text(row.item_no)}</strong> },
+      { label: "Description", render: (row) => text(row.description) },
+      { label: "WBS", render: (row) => text(row.wbs_code) },
+      { label: "Cost code", render: (row) => text(row.cost_code) },
+      { label: "Quantity", right: true, render: (row) => `${num(row.qty)} ${text(row.unit_code, "")}` },
+      { label: "Rate", right: true, render: (row) => money(row.rate) },
+      { label: "Amount", right: true, render: (row) => <strong>{money(row.amount ?? Number(row.qty) * Number(row.rate))}</strong> }
+    ]} onEdit={can("boq.edit") ? setEditing : undefined} actions={can("boq.delete") ? (row) => <button type="button" className={rowButton("red")} onClick={() => void remove(row)}>Delete</button> : undefined} footer={<tfoot><tr className="border-t-2 border-slate-200"><td colSpan={6} className={`${tdClass} text-right font-bold`}>Total</td><td className={`${tdClass} text-right font-extrabold tabular-nums`}>{money(total)}</td><td /></tr></tfoot>} />
+  </Panel>;
+}
+
+function BoqImport({ projectId, refs, onClose, onDone }: { projectId: string; refs: Refs; onClose: () => void; onDone: (added: number) => void }) {
+  const units = (refs.rows.units ?? []) as BoqRow[];
+  const wbs = (refs.rows.wbs ?? []) as BoqRow[];
+  const codes = (refs.rows["cost-codes"] ?? []) as BoqRow[];
+  const lookup = (rows: BoqRow[], value: string | undefined) => value?.trim() ? findBy(rows, value, "code", "name")?.id : null;
+  function check(row: ImportRow) {
+    const qty = toNumber(row.qty);
+    const rate = toNumber(row.rate);
+    if (qty === undefined || qty === null) return "Quantity is not a number";
+    if (rate === undefined || rate === null) return "Rate is not a number";
+    if (lookup(units, row.unit) === undefined) return `Unit "${row.unit}" not found`;
+    if (lookup(wbs, row.wbs) === undefined) return `Work package "${row.wbs}" not found`;
+    if (lookup(codes, row.cost_code) === undefined) return `Cost code "${row.cost_code}" not found`;
+    return null;
+  }
+  return <ImportPage title="Add BOQ items from Excel" fileName="boq.csv" onClose={onClose} onDone={onDone} check={check}
+    intro="Copy the bill of quantities from Excel. Each row is one item."
+    save={(row) => api.createBoqItem(projectId, {
+      item_no: row.item_no.trim(), description: row.description.trim(), qty: Number(toNumber(row.qty)), rate: Number(toNumber(row.rate)),
+      unit_id: lookup(units, row.unit) as string | null, wbs_node_id: lookup(wbs, row.wbs) as string | null, cost_code_id: lookup(codes, row.cost_code) as string | null
+    })}
+    fields={[
+      { key: "item_no", label: "Item no.", required: true, example: "3.2.1" },
+      { key: "description", label: "Description", required: true, example: "Grade 25 concrete in ground slab" },
+      { key: "unit", label: "Unit", example: "m3", help: "must already be in Company lists → Units" },
+      { key: "qty", label: "Quantity", required: true, example: "42.5" },
+      { key: "rate", label: "Rate", required: true, example: "28500" },
+      { key: "wbs", label: "Work package", example: "1.3", help: "code or name from Work breakdown" },
+      { key: "cost_code", label: "Cost code", example: "03-200" }
+    ]} />;
+}
+
+function BoqDialog({ projectId, refs, row, onClose, onSaved }: { projectId: string; refs: Refs; row: BoqRow; onClose: () => void; onSaved: () => void }) {
+  const [form, setForm] = useState({ item_no: text(row.item_no, ""), description: text(row.description, ""), qty: text(row.qty, ""), rate: text(row.rate, ""), unit_id: text(row.unit_id, ""), wbs_node_id: text(row.wbs_node_id, ""), cost_code_id: text(row.cost_code_id, "") });
+  const action = useAction();
+  const set = (key: keyof typeof form) => (value: string) => setForm((current) => ({ ...current, [key]: value }));
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const input = { item_no: form.item_no, description: form.description, qty: Number(form.qty), rate: Number(form.rate), unit_id: form.unit_id || null, wbs_node_id: form.wbs_node_id || null, cost_code_id: form.cost_code_id || null };
+    if (await action.run(() => row.id ? api.updateBoqItem(projectId, String(row.id), input) : api.createBoqItem(projectId, input)) !== undefined) onSaved();
+  }
+  return <Dialog inline title={row.id ? `Edit BOQ item ${text(row.item_no)}` : "Add BOQ item"} onClose={onClose} onSubmit={submit} busy={action.busy} error={action.error}>
+    <FormTabs tabs={[
+    { label: "The item", required: true, content: <div className="grid gap-4 sm:grid-cols-2">
+      <label className={labelClass}><span>Item no.<Req /></span><input required value={form.item_no} onChange={(event) => set("item_no")(event.target.value)} placeholder="e.g. 3.2.1" className={inputClass} /></label>
+      <label className={labelClass}>Unit<Select value={form.unit_id} onChange={set("unit_id")} options={refs.options("units")} placeholder="Not set" /></label>
+      <label className={`${labelClass} sm:col-span-2`}><span>Description<Req /></span><input required value={form.description} onChange={(event) => set("description")(event.target.value)} className={inputClass} /></label>
+      <label className={labelClass}><span>Quantity<Req /></span><input type="number" inputMode="decimal" min={0} step="any" required value={form.qty} onChange={(event) => set("qty")(event.target.value)} className={inputClass} /></label>
+      <label className={labelClass}><span>Rate<Req /></span><input type="number" inputMode="decimal" min={0} step="any" required value={form.rate} onChange={(event) => set("rate")(event.target.value)} className={inputClass} /></label>
+      <p className="text-right text-base text-slate-700 sm:col-span-2">Amount: <strong>{money(Number(form.qty) * Number(form.rate))}</strong></p>
+    </div> },
+    { label: "Links", hint: "Link it to the work breakdown and a cost code so progress and costs line up with the contract.", content: <div className="grid gap-4 sm:grid-cols-2">
+      <label className={labelClass}>Work breakdown item<Select value={form.wbs_node_id} onChange={set("wbs_node_id")} options={refs.options("wbs")} placeholder="Not linked" /></label>
+      <label className={labelClass}>Cost code<Select value={form.cost_code_id} onChange={set("cost_code_id")} options={refs.options("cost-codes")} placeholder="Not set" /></label>
+    </div> }
+    ]} />
+  </Dialog>;
 }

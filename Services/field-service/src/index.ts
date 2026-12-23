@@ -186,7 +186,7 @@ const constraintSchema = z.object({
 }).refine((value) => !value.source_entity === !value.source_id, "Choose both the record type and the record");
 
 app.get("/projects/:projectId/constraints", async (request, reply) => {
-  const context = await projectContext(request, reply, "work_orders.view");
+  const context = await projectContext(request, reply, ["work_orders.view", "work_constraints.view"]);
   if (!context) return;
   return db.$queryRaw(Prisma.sql`
     select c.id, c.work_order_id, wo.code as work_order_code, wo.activity as work_order_activity, wo.status as work_order_status,
@@ -645,6 +645,7 @@ app.get("/projects/:projectId/timesheets", async (request, reply) => {
   return db.$queryRaw(Prisma.sql`
     select ts.id, ts.project_id, ts.week_start, ts.worker_id, ts.status, ts.submitted_at, ts.approved_at, ts.approved_by,
       worker.employee_no, worker.name as worker_name,
+      (select string_agg(crew.name, ', ' order by crew.name) from public.crew_members member join public.company_crews crew on crew.id = member.crew_id and crew.active where member.worker_id = worker.id) as teams,
       coalesce(sum(line.regular_hours), 0)::text as regular_hours,
       coalesce(sum(line.ot_hours), 0)::text as ot_hours
     from public.timesheets ts
@@ -699,8 +700,9 @@ app.get("/projects/:projectId/timesheets/export.csv", async (request, reply) => 
   const context = await projectContext(request, reply, "timesheets.view");
   if (!context) return;
   const projectId = (request.params as { projectId: string }).projectId;
-  const rows = await db.$queryRaw<Array<{ employee_no: string; worker_name: string; week_start: Date; regular_hours: string; ot_hours: string; status: string }>>(Prisma.sql`
+  const rows = await db.$queryRaw<Array<{ employee_no: string; worker_name: string; teams: string | null; week_start: Date; regular_hours: string; ot_hours: string; status: string }>>(Prisma.sql`
     select worker.employee_no, worker.name as worker_name, ts.week_start,
+      (select string_agg(crew.name, ', ' order by crew.name) from public.crew_members member join public.company_crews crew on crew.id = member.crew_id and crew.active where member.worker_id = worker.id) as teams,
       coalesce(sum(line.regular_hours), 0)::text as regular_hours,
       coalesce(sum(line.ot_hours), 0)::text as ot_hours, ts.status
     from public.timesheets ts
@@ -709,7 +711,7 @@ app.get("/projects/:projectId/timesheets/export.csv", async (request, reply) => 
     where ts.project_id = ${projectId}::uuid
     group by ts.id, worker.id order by ts.week_start desc, worker.name
   `);
-  const csv = ["employee_no,worker,week_start,regular_hours,ot_hours,status", ...rows.map((row) => [row.employee_no, row.worker_name, row.week_start.toISOString().slice(0, 10), row.regular_hours, row.ot_hours, row.status].map((value) => `"${String(value).replaceAll('"', '""')}"`).join(","))].join("\n");
+  const csv = ["employee_no,worker,team,week_start,regular_hours,ot_hours,status", ...rows.map((row) => [row.employee_no, row.worker_name, row.teams ?? "", row.week_start.toISOString().slice(0, 10), row.regular_hours, row.ot_hours, row.status].map((value) => `"${String(value).replaceAll('"', '""')}"`).join(","))].join("\n");
   reply.header("content-type", "text/csv; charset=utf-8");
   reply.header("content-disposition", "attachment; filename=timesheets.csv");
   return reply.send(csv);

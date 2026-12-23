@@ -17,26 +17,23 @@ jobs:
   deploy:
     needs: checks
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
-      id-token: write
     env:
-      REGION: asia-southeast1
-      SERVICE: ${{ github.ref_name == 'main' && 'cems-production' || 'cems-staging' }}
-      PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
-      WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      TARGET: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+      DOMAIN: ${{ github.ref_name == 'main' && vars.PRODUCTION_DOMAIN || vars.STAGING_DOMAIN }}
+      RENDER_SERVICE_ID: ${{ github.ref_name == 'main' && vars.RENDER_PRODUCTION_SERVICE_ID || vars.RENDER_STAGING_SERVICE_ID }}
+      RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
       DATABASE_URL: ${{ github.ref_name == 'main' && secrets.PRODUCTION_DATABASE_URL || secrets.STAGING_DATABASE_URL }}
-      AUTH_JWT_SECRET: ${{ github.ref_name == 'main' && secrets.PRODUCTION_AUTH_JWT_SECRET || secrets.STAGING_AUTH_JWT_SECRET }}
-      INTERNAL_SERVICE_TOKEN: ${{ github.ref_name == 'main' && secrets.PRODUCTION_INTERNAL_SERVICE_TOKEN || secrets.STAGING_INTERNAL_SERVICE_TOKEN }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check required secrets
+      - name: Check required settings
         run: |
           missing=0
-          for name in PROJECT_ID WORKLOAD_IDENTITY_PROVIDER DATABASE_URL AUTH_JWT_SECRET INTERNAL_SERVICE_TOKEN; do
-            if [ -z "${!name}" ]; then echo "::error::Missing GitHub secret for $name ($SERVICE)"; missing=1; fi
+          for name in DOMAIN RENDER_SERVICE_ID RENDER_API_KEY DATABASE_URL; do
+            if [ -z "${!name}" ]; then echo "::error::Missing GitHub secret or variable for $name ($TARGET)"; missing=1; fi
           done
           exit $missing
 
@@ -47,66 +44,25 @@ jobs:
       - name: Apply database migrations
         run: supabase db push --db-url "$DATABASE_URL" --yes
 
-      - uses: google-github-actions/auth@v2
-        with:
-          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
-
-      - uses: google-github-actions/setup-gcloud@v2
-
-      - name: Build and push image
+      - name: Deploy on Render
         run: |
-          IMAGE="$REGION-docker.pkg.dev/$PROJECT_ID/cems/app:${GITHUB_SHA::12}"
-          gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
-          docker build -f deploy/Dockerfile -t "$IMAGE" .
-          docker push "$IMAGE"
-          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
-
-      - name: Write service settings
-        env:
-          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
-          CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
-          CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
-          CLOUDINARY_UPLOAD_FOLDER: ${{ secrets.CLOUDINARY_UPLOAD_FOLDER }}
-          SMTP_HOST: ${{ secrets.SMTP_HOST }}
-          SMTP_PORT: ${{ secrets.SMTP_PORT }}
-          SMTP_SECURE: ${{ secrets.SMTP_SECURE }}
-          SMTP_USER: ${{ secrets.SMTP_USER }}
-          SMTP_PASS: ${{ secrets.SMTP_PASS }}
-          SMTP_FROM: ${{ secrets.SMTP_FROM }}
-        run: |
-          PROJECT_NUMBER="$(echo "$WORKLOAD_IDENTITY_PROVIDER" | cut -d/ -f2)"
-          export CORS_ORIGIN="https://$SERVICE-$PROJECT_NUMBER.$REGION.run.app"
-          export COOKIE_SECURE=true
-          node -e '
-            const keys = ["DATABASE_URL", "AUTH_JWT_SECRET", "INTERNAL_SERVICE_TOKEN", "CORS_ORIGIN", "COOKIE_SECURE",
-              "CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY", "CLOUDINARY_API_SECRET", "CLOUDINARY_UPLOAD_FOLDER",
-              "SMTP_HOST", "SMTP_PORT", "SMTP_SECURE", "SMTP_USER", "SMTP_PASS", "SMTP_FROM"];
-            const settings = Object.fromEntries(keys.filter((key) => process.env[key]).map((key) => [key, process.env[key]]));
-            process.stdout.write(JSON.stringify(settings));
-          ' > "$RUNNER_TEMP/env.yaml"
-
-      - name: Deploy to Cloud Run
-        run: |
-          gcloud run deploy "$SERVICE" \
-            --image "$IMAGE" \
-            --region "$REGION" \
-            --service-account "cems-runtime@$PROJECT_ID.iam.gserviceaccount.com" \
-            --allow-unauthenticated \
-            --port 8080 \
-            --cpu 1 \
-            --memory 1Gi \
-            --min-instances 0 \
-            --max-instances 1 \
-            --concurrency 80 \
-            --timeout 60 \
-            --cpu-throttling \
-            --env-vars-file "$RUNNER_TEMP/env.yaml" \
-            --quiet
-          rm -f "$RUNNER_TEMP/env.yaml"
+          api="https://api.render.com/v1/services/$RENDER_SERVICE_ID/deploys"
+          auth="Authorization: Bearer $RENDER_API_KEY"
+          deploy_id="$(curl --fail-with-body -sS -X POST "$api" -H "$auth" -H "content-type: application/json" \
+            -d "{\"commitId\":\"$GITHUB_SHA\"}" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(s?JSON.parse(s).id??"":""))')"
+          if [ -z "$deploy_id" ]; then echo "::warning::Render queued the deploy without an id; checking the site only"; exit 0; fi
+          echo "Render deploy $deploy_id"
+          for _ in $(seq 1 160); do
+            status="$(curl --fail-with-body -sS "$api/$deploy_id" -H "$auth" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).status))')"
+            case "$status" in
+              live) echo "Render deploy is live"; exit 0 ;;
+              *failed|canceled|deactivated) echo "::error::Render deploy ended as $status; see the service's Events and Logs on render.com"; exit 1 ;;
+            esac
+            sleep 15
+          done
+          echo "::error::Render deploy did not finish in 40 minutes"; exit 1
 
       - name: Smoke test
         run: |
-          URL="$(gcloud run services describe "$SERVICE" --region "$REGION" --format 'value(status.url)')"
-          curl --fail --silent --show-error --retry 5 --retry-delay 5 --retry-all-errors "$URL/api/public/branding" > /dev/null
-          echo "Deployed $SERVICE: $URL" >> "$GITHUB_STEP_SUMMARY"
+          curl --fail --silent --show-error --retry 20 --retry-delay 6 --retry-all-errors "https://$DOMAIN/api/public/branding" > /dev/null
+          echo "Deployed $TARGET: https://$DOMAIN" >> "$GITHUB_STEP_SUMMARY"

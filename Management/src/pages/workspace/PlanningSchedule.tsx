@@ -3,6 +3,7 @@ import { ArrowRight, CalendarDays, Check, ClipboardList, Clock, FileSpreadsheet,
 import { ImportPage, findBy, toDate, toNumber, type ImportRow } from "./modules/importer";
 import { api, ApiError, HOLD_POINT_TYPES, LINK_TYPE_LABELS, type ActivityInput, type ActivityRecord, type ActivityResource, type ActivityResourceType, type HoldPointInput, type LinkType, type TreeRecord } from "../../lib/api";
 import { suggestWbs } from "../../lib/wbs-match";
+import { allowedTabs } from "./modules/features";
 import { useRefs } from "./modules/refs";
 import { ApplySequenceDialog, BlockerList, ReadinessToggle, useExpanded } from "./modules/readiness";
 const ScheduleTimeline = lazy(() => import("./modules/timeline").then((module) => ({ default: module.ScheduleTimeline })));
@@ -62,7 +63,6 @@ function ActivityImport({ projectId, existing, wbs, locations, onClose, onDone }
     const missing = before.filter((item) => !item.id).map((item) => item.item);
     if (missing.length) throw new Error(`"${missing.join(", ")}" not found — put the earlier activity higher up in the sheet`);
     const created = await api.createActivity(projectId, {
-      ...(row.activity_code?.trim() ? { activity_code: row.activity_code.trim() } : {}),
       title: row.title.trim(), description: (row.description ?? "").trim(),
       wbs_node_id: String(findBy(packages, row.wbs, "code", "name")!.id),
       location_id: row.location ? String(findBy(places, row.location, "code", "name")!.id) : null,
@@ -79,7 +79,6 @@ function ActivityImport({ projectId, existing, wbs, locations, onClose, onDone }
   return <ImportPage title="Add activities from Excel" fileName="activities.csv" onClose={onClose} onDone={onDone} check={check} save={save}
     intro="One row per activity. If an activity can only start after another one, put that one higher up and name it in the &quot;After&quot; column — the link is made for you."
     fields={[
-      { key: "activity_code", label: "ID", example: "A-100", help: "leave empty and one is given" },
       { key: "title", label: "Activity", required: true, example: "Pour ground floor slab" },
       { key: "wbs", label: "Work package", required: true, example: "1.3", help: "code or name from Work breakdown" },
       { key: "start_date", label: "Start", required: true, example: "01/03/2027" },
@@ -181,7 +180,7 @@ export function PlanningSchedule({ projectLabel, selectedProjectId, can }: Modul
     <Notice error={action.error ?? schedule.error ?? register.error} notice={action.notice} onClose={action.clear} />
     {schedule.data?.warning && <Notice error={schedule.data.warning} />}
     {!selectedProjectId ? <Panel title="Schedule" icon={CalendarDays}><Empty>Select a project first.</Empty></Panel> : <>
-      <section className="rounded-xl border border-slate-200 bg-white"><TabBar tabs={views} active={view} onChange={setView} counts={{ [views[2]]: schedule.data?.links.length ?? 0 }} /></section>
+      <section className="rounded-xl border border-slate-200 bg-white"><TabBar tabs={views.filter((item) => allowedTabs("Planning & Schedule", can).includes(item))} active={view} onChange={setView} counts={{ [views[2]]: schedule.data?.links.length ?? 0 }} /></section>
 
       {view === views[0] && <Panel title="Activities" icon={ClipboardList}>
         <div className="grid gap-3 p-4">
@@ -378,7 +377,6 @@ export function ActivityDialog({ projectId, editing, canEdit, canDelete = false,
     if (starting && forceStart && overrideReason.trim().length < 5) { action.setError("Write why it is safe to start anyway (Progress tab) before saving."); return; }
     const input: ActivityInput = {
       ...((blocked?.canOverride || (starting && forceStart)) && overrideReason.trim() ? { override_reason: overrideReason.trim() } : {}),
-      ...(form.activity_code.trim() && form.activity_code.trim() !== record?.activity_code ? { activity_code: form.activity_code.trim() } : {}),
       title: form.title.trim(), description: form.description.trim(), wbs_node_id: form.wbs_node_id || null, location_id: form.location_id || null,
       start_date: form.start_date, duration_days: Number(form.duration_days) || 0, actual_start: form.actual_start || null, actual_finish: form.actual_finish || null,
       ...(fromWorkOrders ? {} : { percent_complete: Number(form.percent_complete) || 0 }),
@@ -531,16 +529,16 @@ export function ActivityDialog({ projectId, editing, canEdit, canDelete = false,
         <label className={labelClass}>Actually finished<input type="date" max={today()} min={form.actual_start || undefined} disabled={!form.actual_start} value={form.actual_finish} onChange={(event) => set("actual_finish")(event.target.value)} className={inputClass} /></label>
         <label className={labelClass}>% done<input type="number" inputMode="numeric" min={0} max={100} disabled={fromWorkOrders || form.status === "Completed"} value={form.status === "Completed" && !fromWorkOrders ? "100" : form.percent_complete} onChange={(event) => set("percent_complete")(event.target.value)} className={inputClass} /></label>
       </div>
-      <p className="text-sm text-slate-600">Choosing In progress fills in today as the start; Completed fills in the finish.</p>
+      <p className="text-sm text-slate-600">Choosing In progress fills in today as the start; Completed fills in the finish.{fromWorkOrders ? " % done comes from the quantities in approved daily reports for its work orders." : " Once a work order is linked, % done comes from daily reports instead."}</p>
     </> },
     { label: "People & resources", content: <>
         <div className="grid gap-4 sm:grid-cols-2">
-          <label className={labelClass}>Activity ID<input value={form.activity_code} onChange={(event) => set("activity_code")(event.target.value)} pattern="[A-Za-z0-9._\-]{1,40}" placeholder="Automatic, e.g. A-0001" className={inputClass} /></label>
           <label className={labelClass}>Person responsible<Select value={form.responsible_user_id} onChange={set("responsible_user_id")} options={refs.options("members")} placeholder={record?.responsible_name && !record.responsible_user_id ? `${record.responsible_name} (not a member)` : "Not set"} /></label>
           <label className={`${labelClass} sm:col-span-2`}>Notes<textarea rows={2} value={form.description} onChange={(event) => set("description")(event.target.value)} className={inputClass} /></label>
         </div>
         <div className="grid gap-3">
           <p className="text-sm font-semibold text-slate-700">Planned resources</p>
+          {resources.some((row) => row.resource_type === "material") && <p className="text-sm text-slate-600">Materials picked from the list go into Materials → What to order, needed on the start date. Enter the quantity in the material's own unit.</p>}
           {resources.map((row, index) => <div key={index} className="grid gap-2 rounded-lg border border-slate-200 bg-white p-3 sm:grid-cols-[110px_1fr_110px_110px_auto] sm:items-center">
             <span className="text-sm font-semibold text-slate-700">{resourceTypes.find((type) => type.value === row.resource_type)?.label}</span>
             {optionsFor(row.resource_type).length > 0

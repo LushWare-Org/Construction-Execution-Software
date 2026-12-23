@@ -91,7 +91,7 @@ app.post("/company/equipment-rates", async (request, reply) => {
 });
 
 app.get("/projects/:projectId/commitments", async (request, reply) => {
-  const context = await projectContext(request, reply, "cost_items.view");
+  const context = await projectContext(request, reply, ["cost_items.view", "cost_committed.view"]);
   if (!context) return;
   const params = projectParamsSchema.safeParse(request.params);
   if (!params.success) return reply.code(400).send({ error: "Invalid project" });
@@ -121,7 +121,7 @@ app.get("/projects/:projectId/cost-ledger/export.csv", async (request, reply) =>
 });
 
 app.get("/projects/:projectId/cost-ledger", async (request, reply) => {
-  const context = await projectContext(request, reply, "cost_items.view");
+  const context = await projectContext(request, reply, ["cost_items.view", "cost_spent.view"]);
   if (!context) return;
   const params = projectParamsSchema.safeParse(request.params);
   if (!params.success) return reply.code(400).send({ error: "Invalid project" });
@@ -190,7 +190,7 @@ async function currentBudgetId(projectId: string) {
 }
 
 app.get("/projects/:projectId/budget-lines", async (request, reply) => {
-  const context = await projectContext(request, reply, "cost_items.view");
+  const context = await projectContext(request, reply, ["cost_items.view", "cost_budget.view"]);
   if (!context) return;
   return db.$queryRaw(Prisma.sql`
     select line.id, line.cost_code_id, line.wbs_node_id, line.category, line.qty::float8 as qty, line.hours::float8 as hours, line.amount::float8 as amount,

@@ -95,6 +95,7 @@ model RefreshToken {
 model Project {
   id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   name       String
+  code       String?
   status     String   @default("planning")
   created_by String?  @db.Uuid
   created_at DateTime @default(now()) @db.Timestamptz(6)
@@ -211,6 +212,18 @@ model ProjectSettings {
   work_days  Int[]    @default([1, 2, 3, 4, 5, 6]) @db.SmallInt
   progress_method String @default("duration")
   material_buffer_days Int @default(3) @db.SmallInt
+  approval_days Int @default(2) @db.SmallInt
+  quote_days Int @default(3) @db.SmallInt
+  escalate_pm_days Int @default(2) @db.SmallInt
+  escalate_director_days Int @default(5) @db.SmallInt
+  procurement_owner_id String? @db.Uuid
+  auto_draft_requisitions Boolean @default(true)
+  receipt_tolerance_pct Int @default(0) @db.SmallInt
+  po_approval_limit Int?
+  delivery_address String @default("")
+  delivery_hours String @default("")
+  site_contact_name String @default("")
+  site_contact_phone String @default("")
   updated_by String   @db.Uuid
   created_at DateTime @default(now()) @db.Timestamptz(6)
   updated_at DateTime @default(now()) @db.Timestamptz(6)
