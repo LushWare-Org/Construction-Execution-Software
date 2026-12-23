@@ -17,23 +17,16 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      id-token: write
     env:
-      REGION: asia-southeast1
       SERVICE: ${{ (inputs.target || 'production') == 'production' && 'cems-production' || 'cems-staging' }}
+      DOMAIN: ${{ (inputs.target || 'production') == 'production' && vars.PRODUCTION_DOMAIN || vars.STAGING_DOMAIN }}
       JOB_TOKEN: ${{ (inputs.target || 'production') == 'production' && secrets.PRODUCTION_INTERNAL_SERVICE_TOKEN || secrets.STAGING_INTERNAL_SERVICE_TOKEN }}
     steps:
-      - uses: google-github-actions/auth@v2
-        with:
-          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
-
-      - uses: google-github-actions/setup-gcloud@v2
-
       - name: Send procurement reminders
         run: |
           if [ -z "$JOB_TOKEN" ]; then echo "::error::Missing internal service token secret for $SERVICE"; exit 1; fi
-          URL="$(gcloud run services describe "$SERVICE" --region "$REGION" --format 'value(status.url)')"
+          if [ -z "$DOMAIN" ]; then echo "::error::Missing domain variable for $SERVICE"; exit 1; fi
+          URL="https://$DOMAIN"
           curl --fail-with-body --silent --show-error --retry 3 --retry-delay 15 --retry-all-errors --max-time 300 \
             -X POST -H "x-job-token: $JOB_TOKEN" "$URL/api/public/jobs/procurement-reminders" > result.json
           {

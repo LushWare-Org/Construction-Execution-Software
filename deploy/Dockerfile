@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# One container for Cloud Run: the gateway serves the portal and /api, and starts every service in services.json.
+# One container per environment: one Node process runs every service in services.json and the gateway (portal + /api).
 # Build from the repository root: docker build -f deploy/Dockerfile -t cems .
 FROM node:24-alpine AS build
 RUN corepack enable
@@ -23,7 +23,7 @@ COPY --from=build /app.tar /tmp/app.tar
 RUN tar -xf /tmp/app.tar && rm /tmp/app.tar
 
 FROM node:24-alpine
-ENV NODE_ENV=production STATIC_DIR=/app/Management/dist
+ENV NODE_ENV=production STATIC_DIR=/app/Management/dist NODE_OPTIONS=--max-old-space-size=384
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
            /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
            /opt/yarn-* /usr/local/bin/yarn /usr/local/bin/yarnpkg
